@@ -4,6 +4,7 @@ Status: planned design of spec 001 (design revision 3 approved 2026-11-13; neste
 revision 5 of the design review). Diagrams: `docs/architect_components.drawio`
 (AWS components) and `docs/architect_layers.drawio` (layers), with PNG exports next to them. Decisions: `docs/adr/`.
 Scenario animation (open in a browser; works offline): [aws-instance-flow-animation.html](aws-instance-flow-animation.html) (follows the planned design of spec 001).
+GitHub Actions pipelines (open in a browser; works offline): [workflows-flow-animation.html](workflows-flow-animation.html) (workflows not committed yet).
 
 ## Resource inventory
 
