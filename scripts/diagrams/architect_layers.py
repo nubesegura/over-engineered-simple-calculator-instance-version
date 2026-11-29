@@ -60,7 +60,7 @@ for k, (name, fill) in enumerate(TIERS):
     )
 
 d.text("title", 20, 18, 2100, 70,
-       "<b>DRAFT - spec 001 (ADR 0008 nested stacks): Over-engineered calculator, instance backend - layers (us-east-2, dev and prod)</b><br>"
+       "<b>Over-engineered calculator, instance backend - layers (us-east-2, dev and prod)</b> - as built in the repository, not deployed; PLANNED = not in the repository.<br>"
        "Request path from the browser to the history table, and the platform around it. "
        "Solid arrow: request or data path. Dashed arrow: identity, DNS, event or association. Dashed box: other repository "
        "or prod only.", fs=16)
@@ -88,7 +88,7 @@ box("owner", 0, 0, "plain", "Owner / operator", "support email, Session Manager"
 box("users", 2, 0, "plain", "Signed-in users", "web page in a browser")
 box("r53", 1, 1, "foreign", "Route 53 weighted alias", "shared-resources repository")
 box("alb", 2, 1, "edge", "Application Load Balancer", "HTTPS 443, TLS 1.3, access logs")
-box("waf", 3, 1, "foreign", "Regional web ACL", "none in spec 001 (IB-03)")
+box("waf", 3, 1, "foreign", "Regional web ACL", "none (DEV-02, IB-03)")
 box("cog", 5, 1, "foreign", "Cognito user pool", "webpage repository, ID token, JWKS")
 box("api", 2, 2, "api", "API process (FastAPI)", "token check, both prefixes, 8443 TLS")
 box("sns", 0, 3, "compute", "SNS alerts topic", "alarms, errors, rollbacks")
@@ -98,11 +98,11 @@ box("worker", 4, 3, "compute", "History worker", "same instances, drains on scal
 box("dlq", 3, 4, "data", "SQS history DLQ", "14 days, alarm")
 box("ddb", 4, 4, "data", "DynamoDB history table", "on-demand, CMK, idempotent writes")
 box("bkp", 6, 4, "foreign", "PITR + AWS Backup", "prod only, 35 days")
-box("gh", 0, 5, "platform", "GitHub Actions", "OIDC, CI, one sam deploy of root")
-box("cfn", 1, 5, "platform", "Root stack per env", "nests Data, Network, App")
-box("bundle", 2, 5, "platform", "Artifacts bucket", "bundle (SHA-256), nested templates")
+box("gh", 0, 5, "platform", "GitHub Actions", "CI gates; deploy PLANNED")
+box("cfn", 1, 5, "platform", "Stacks per env", "network, data, app (exports)")
+box("bundle", 2, 5, "platform", "Artifacts bucket", "bundle (SHA-256), packaged templates")
 box("net", 3, 5, "platform", "Outbound path", "NAT gateway (AZ a) + S3/DynamoDB endpoints")
-box("iam", 4, 5, "platform", "IAM and KMS", "roles; key in the Data nested stack")
+box("iam", 4, 5, "platform", "IAM and KMS", "roles; key in the Data stack")
 box("cw", 5, 5, "platform", "CloudWatch", "logs 14/90 d, 16 alarms, traces (prod)")
 box("ssm", 6, 5, "platform", "Systems Manager", "Session Manager, AL2023 AMI parameter")
 box("par", 7, 5, "platform", "Backend parameters", "dns-name, hosted-zone-id for shared DNS")
@@ -140,10 +140,10 @@ d.text("legL", 40, LEG_Y + 12, 1020, 270,
        "[8] Messages that fail 3 times go to the DLQ. [9] The worker writes each record once (conditional put).<br>"
        "[10] The API reads history pages from the table. [11] Prod only: PITR and 35-day backups.<br>"
        "[12] Internal errors reach the alerts topic; [13] it emails the owner, with alarms and rollbacks.<br>"
-       "[14] GitHub Actions deploys the root stack once (nested data, network, app; no exports);<br>"
-       "[15] at deploy CloudFormation reads the nested templates (TemplateURL) from the artifacts bucket. A nested failure rolls back the root.<br>"
+       "[14] PLANNED: a deploy workflow (only the CI gates ci.yml and aws-ci.yml exist) runs sam deploy of network, data, app.<br>"
+       "[15] sam deploy packages each template into the artifacts bucket. App imports 21 exports. PLANNED: root stack (ADR 0008).<br>"
        "[16] Dev only: the switch removes the NAT gateway and its route at 22:00, recreates them at 08:00 and "
-       "checks them at 08:15 (America/Panama).<br>No web ACL in spec 001 (DEV-02, IB-03).", fs=13)
+       "checks them at 08:15 (America/Panama).<br>No web ACL (DEV-02, IB-03). Nothing is deployed yet.", fs=13)
 d.text("legR", 1090, LEG_Y + 12, 1010, 270,
        "<b>Notes</b><br>"
        "Instances: Auto Scaling group in private subnets of 2 AZs, dev 1-2 t4g.micro, prod 2-4 t4g.small, Amazon Linux 2023 "
@@ -154,7 +154,7 @@ d.text("legR", 1090, LEG_Y + 12, 1010, 270,
        "target healthy; a missing signal rolls back and emails.<br>"
        "Outbound: one NAT gateway per environment (AZ a) to the AWS endpoints and the Cognito keys; S3 and DynamoDB through "
        "gateway endpoints. Prod: single NAT gateway (DEV-07). Dev: calculations fail 22:00-08:00 (path-dependent alarms muted).<br>"
-       "Encryption: customer managed key on table, queues, topic, backups and prod logs.<br>"
+       "Encryption: customer managed key on table, queues, topic, backups and prod app logs; prod flow logs default (DEV-12).<br>"
        "The components view (architect_components.drawio) shows the same system as AWS resources in the account, VPC and subnets.",
        fs=13)
 

@@ -69,15 +69,15 @@ details{background:var(--panel);border:1px solid var(--line);margin-bottom:8px;p
 <script>
 const DATA = {
  "title": "Instance version: GitHub Actions pipelines",
- "subtitle": "Only quality checks exist. There is no deploy or destroy workflow yet.",
- "asOf": "2026-11-25",
- "source": ".github/workflows/*.yml (working tree, develop; the workflows are NOT COMMITTED yet)",
+ "subtitle": "Only the two quality gates are in the repository: ci.yml and aws-ci.yml. The deploy and destroy workflows are planned and not in the repository yet, so nothing is deployed.",
+ "asOf": "2026-11-29",
+ "source": ".github/workflows/ci.yml and aws-ci.yml (committed on develop)",
  "files": {
   "ci.yml": {
-   "role": "Top-level gate of a pull request: governance checks plus the Python gate of aws-ci.yml. Prepared to be called by future deploy workflows.",
+   "role": "Top-level gate of a pull request: governance checks plus the Python gate of aws-ci.yml. Accepts workflow_call so the planned deploy workflows can use it as a gate.",
    "triggers": [
     "pull request to develop or main",
-    "workflow_call (no caller yet)"
+    "workflow_call (no caller in the repository yet)"
    ],
    "calls": [
     "aws-ci.yml"
@@ -265,7 +265,7 @@ const DATA = {
    "id": "pr-code",
    "group": "Pull requests",
    "title": "PR to develop or main, code changed",
-   "desc": "The workflows are not committed yet: this is what they will do once pushed. The pull request changes core/**, aws/** or aws-ci.yml.",
+   "desc": "The pull request changes core/**, aws/** or aws-ci.yml.",
    "result": "Two runs, both green: CI (governance + Python gate) and AWS CI (the Python gate again). Merge is manual.",
    "trigger": {
     "type": "pr",
@@ -428,8 +428,8 @@ const DATA = {
    "id": "push-code",
    "group": "Pushes",
    "title": "Push to develop or main, code changed",
-   "desc": "The workflows are not committed yet: this is what they will do once pushed. Includes the push made by merging a pull request.",
-   "result": "Only AWS CI runs. Governance runs on pull requests only. Nothing is deployed: there is no deploy workflow.",
+   "desc": "Includes the push made by merging a pull request.",
+   "result": "Only AWS CI runs. Governance runs on pull requests only. Nothing is deployed: the deploy workflows are planned, not in the repository yet.",
    "trigger": {
     "type": "push",
     "title": "Push or merge",
@@ -504,7 +504,7 @@ const DATA = {
    "id": "call-ci",
    "group": "Called by another workflow",
    "title": "CI called as a gate (no caller yet)",
-   "desc": "ci.yml accepts workflow_call so that deploy workflows can use it as a gate, but no such workflow exists in the repository today.",
+   "desc": "ci.yml accepts workflow_call so that the planned deploy workflows can use it as a gate; none of them is in the repository yet.",
    "result": "A caller would get governance plus the Python gate and could wait for both.",
    "trigger": {
     "type": "call",
