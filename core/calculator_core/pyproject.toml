@@ -1,0 +1,56 @@
+[project]
+name = "calculator_core"
+version = "0.1.0"
+description = "Cloud-neutral domain, use cases, ports and adapters of the calculator backend"
+requires-python = ">=3.13"
+# Runtime dependencies are NOT declared here: the only source of truth is
+# requirements.txt (pinned with hashes). Local environment:
+#   pip install -r requirements.txt -e ".[dev]"
+dependencies = []
+# requirements.txt is locked for Linux arm64 and Python 3.14 (see its header).
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.1.1",
+    "pytest-cov==7.1.0",
+    "pytest-timeout==2.4.0",
+    "ruff==0.16.9",
+    "mypy==2.3.1",
+    "import-linter==2.15",
+    "httpx==0.28.1",
+]
+
+[build-system]
+requires = ["setuptools==84.0.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "B", "S", "UP", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "S101",  # pytest uses plain asserts
+    "S105",  # fake token and claim values
+    "S106",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["calculator_core", "tests"]
+
+[tool.mypy]
+strict = true
+mypy_path = "src"
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+addopts = "--cov=calculator_core --cov-report=term-missing --cov-fail-under=85"
+testpaths = ["tests"]
+timeout = 120

@@ -1,0 +1,904 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Data and messaging stack of the instance backend: customer managed key, history table,
+  event bus with archive and rules, history and event queues, alerts topic, and the prod
+  backup of the table. Environment- and region-agnostic; per-environment values come from
+  the parameter files.
+
+Parameters:
+  EnvType:
+    Type: String
+    Description: Environment type; it is the last segment of every name and the env-type tag.
+    AllowedValues: [dev, prod]
+  RegionCode:
+    Type: String
+    Description: Region of the stack without dashes (for example useast2); the region segment of every name.
+    AllowedPattern: "^[a-z]{2}[a-z]+[0-9]$"
+  SupportEmail:
+    Type: String
+    Description: Address that receives the alerts. Passed by the deploy workflow from a secret; never stored in a file or shown in an output.
+    NoEcho: true
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    ConstraintDescription: Must be an email address.
+  KmsDeletionWindowDays:
+    Type: Number
+    Description: Pending deletion window of the key in days (7 dev, 30 prod).
+    MinValue: 7
+    MaxValue: 30
+  EventArchiveRetentionDays:
+    Type: Number
+    Description: Retention of the event archive in days (14 dev, 30 prod).
+    MinValue: 1
+
+Rules:
+  ProdKeepsLongKeyDeletionWindow:
+    RuleCondition: !Equals [!Ref EnvType, prod]
+    Assertions:
+      - Assert: !Equals [!Ref KmsDeletionWindowDays, 30]
+        AssertDescription: The prod key keeps the 30-day deletion window (KMS-02).
+
+Conditions:
+  IsProd: !Equals [!Ref EnvType, prod]
+  IsDev: !Equals [!Ref EnvType, dev]
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Customer managed key (table, queues, topic, backup vault, prod log groups).
+  # Two conditional resources with the same policy: prod keeps the key when the
+  # stack is deleted (the retained vault needs it); dev deletes it with the stack.
+  # Everything else reads the key through Fn::If on IsProd.
+  # ---------------------------------------------------------------------------
+  KeyProd:
+    Type: AWS::KMS::Key
+    Condition: IsProd
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: !Sub "Data key of the instance backend (${EnvType})"
+      Enabled: true
+      EnableKeyRotation: true
+      KeySpec: SYMMETRIC_DEFAULT
+      PendingWindowInDays: !Ref KmsDeletionWindowDays
+      KeyPolicy:
+        Version: "2012-10-17"
+        Id: key-policy-data
+        Statement:
+          - Sid: KeyAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            # kms:CreateGrant is not here: grants are only created through the conditioned statement below.
+            Action:
+              - kms:Describe*
+              - kms:PutKeyPolicy
+              - kms:CreateAlias
+              - kms:Update*
+              - kms:Enable*
+              - kms:RevokeGrant
+              - kms:List*
+              - kms:Disable*
+              - kms:Get*
+              - kms:Delete*
+              - kms:ScheduleKeyDeletion
+              - kms:CancelKeyDeletion
+              - kms:TagResource
+              - kms:UntagResource
+              - kms:RetireGrant
+            Resource: "*"
+          # Data-plane use is delegated to IAM of this account only when it goes through one of the services
+          # that use the key (KMS-03). Workload roles are created later by the app stack, so they cannot be named
+          # here; the instance role reads queue messages through SQS and the table through DynamoDB.
+          - Sid: DataAccessDelegatedToIam
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action:
+              - kms:Encrypt
+              - kms:Decrypt
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:DescribeKey
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "kms:CallerAccount": !Ref "AWS::AccountId"
+                "kms:ViaService":
+                  - !Sub "dynamodb.${AWS::Region}.amazonaws.com"
+                  - !Sub "sqs.${AWS::Region}.amazonaws.com"
+                  - !Sub "sns.${AWS::Region}.amazonaws.com"
+                  - !Sub "backup.${AWS::Region}.amazonaws.com"
+          - Sid: GrantsForAwsServicesOfThisAccount
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: kms:CreateGrant
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "kms:CallerAccount": !Ref "AWS::AccountId"
+              Bool:
+                "kms:GrantIsForAWSResource": "true"
+          - Sid: EventRulesDeliverToEncryptedTargets
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - kms:Decrypt
+              - kms:GenerateDataKey*
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+              ArnLike:
+                "aws:SourceArn":
+                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evb-${RegionCode}-oecalc-instance-${EnvType}/evr-${RegionCode}-oecalc-instance-*-${EnvType}"
+                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evr-${RegionCode}-oecalc-instance-*-${EnvType}"
+          - Sid: AlarmsPublishToEncryptedTopic
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action:
+              - kms:Decrypt
+              - kms:GenerateDataKey*
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+              ArnLike:
+                "aws:SourceArn": !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:alrm-${RegionCode}-oecalc-instance-*-${EnvType}"
+          - Sid: LogGroupsOfThisWorkload
+            Effect: Allow
+            Principal:
+              Service: !Sub "logs.${AWS::Region}.amazonaws.com"
+            Action:
+              - kms:Encrypt*
+              - kms:Decrypt*
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:Describe*
+            Resource: "*"
+            Condition:
+              ArnLike:
+                "kms:EncryptionContext:aws:logs:arn": !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:lg-${RegionCode}-oecalc-instance-*-${EnvType}"
+      Tags:
+        - Key: Name
+          Value: !Sub "kms-${RegionCode}-oecalc-instance-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  KeyDev:
+    Type: AWS::KMS::Key
+    Condition: IsDev
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Description: !Sub "Data key of the instance backend (${EnvType})"
+      Enabled: true
+      EnableKeyRotation: true
+      KeySpec: SYMMETRIC_DEFAULT
+      PendingWindowInDays: !Ref KmsDeletionWindowDays
+      KeyPolicy:
+        Version: "2012-10-17"
+        Id: key-policy-data
+        Statement:
+          - Sid: KeyAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            # kms:CreateGrant is not here: grants are only created through the conditioned statement below.
+            Action:
+              - kms:Describe*
+              - kms:PutKeyPolicy
+              - kms:CreateAlias
+              - kms:Update*
+              - kms:Enable*
+              - kms:RevokeGrant
+              - kms:List*
+              - kms:Disable*
+              - kms:Get*
+              - kms:Delete*
+              - kms:ScheduleKeyDeletion
+              - kms:CancelKeyDeletion
+              - kms:TagResource
+              - kms:UntagResource
+              - kms:RetireGrant
+            Resource: "*"
+          # Data-plane use is delegated to IAM of this account only when it goes through one of the services
+          # that use the key (KMS-03). Workload roles are created later by the app stack, so they cannot be named
+          # here; the instance role reads queue messages through SQS and the table through DynamoDB.
+          - Sid: DataAccessDelegatedToIam
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action:
+              - kms:Encrypt
+              - kms:Decrypt
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:DescribeKey
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "kms:CallerAccount": !Ref "AWS::AccountId"
+                "kms:ViaService":
+                  - !Sub "dynamodb.${AWS::Region}.amazonaws.com"
+                  - !Sub "sqs.${AWS::Region}.amazonaws.com"
+                  - !Sub "sns.${AWS::Region}.amazonaws.com"
+                  - !Sub "backup.${AWS::Region}.amazonaws.com"
+          - Sid: GrantsForAwsServicesOfThisAccount
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: kms:CreateGrant
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "kms:CallerAccount": !Ref "AWS::AccountId"
+              Bool:
+                "kms:GrantIsForAWSResource": "true"
+          - Sid: EventRulesDeliverToEncryptedTargets
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - kms:Decrypt
+              - kms:GenerateDataKey*
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+              ArnLike:
+                "aws:SourceArn":
+                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evb-${RegionCode}-oecalc-instance-${EnvType}/evr-${RegionCode}-oecalc-instance-*-${EnvType}"
+                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evr-${RegionCode}-oecalc-instance-*-${EnvType}"
+          - Sid: AlarmsPublishToEncryptedTopic
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action:
+              - kms:Decrypt
+              - kms:GenerateDataKey*
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+              ArnLike:
+                "aws:SourceArn": !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:alrm-${RegionCode}-oecalc-instance-*-${EnvType}"
+      Tags:
+        - Key: Name
+          Value: !Sub "kms-${RegionCode}-oecalc-instance-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  KeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub "alias/kms-${RegionCode}-oecalc-instance-${EnvType}"
+      TargetKeyId: !If [IsProd, !Ref KeyProd, !Ref KeyDev]
+
+  # ---------------------------------------------------------------------------
+  # History table: layout, key and index of the reference backend.
+  # ---------------------------------------------------------------------------
+  HistoryTable:
+    Type: AWS::DynamoDB::Table
+    # Prod is protected by DeletionProtectionEnabled; the policy cannot depend on the environment.
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_28
+            comment: Point-in-time recovery is a prod-only control by design (DDB-01, requirement 10.8); it is on under IsProd. No accepted deviation id applies.
+    Properties:
+      TableName: !Sub "tb-${RegionCode}-oecalc-instance-history-${EnvType}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: record_type
+          AttributeType: S
+        - AttributeName: occurred_at_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: by-occurred-at
+          KeySchema:
+            - AttributeName: record_type
+              KeyType: HASH
+            - AttributeName: occurred_at_id
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !If [IsProd, !GetAtt KeyProd.Arn, !GetAtt KeyDev.Arn]
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsProd, true, false]
+        RecoveryPeriodInDays: !If [IsProd, 35, !Ref "AWS::NoValue"]
+      DeletionProtectionEnabled: !If [IsProd, true, false]
+      ContributorInsightsSpecification: !If
+        - IsProd
+        - Enabled: true
+        - !Ref "AWS::NoValue"
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  # ---------------------------------------------------------------------------
+  # Prod backup of the table (daily, kept 35 days, vault encrypted with the key).
+  # ---------------------------------------------------------------------------
+  BackupRole:
+    Type: AWS::IAM::Role
+    Condition: IsProd
+    Properties:
+      RoleName: !Sub "iamr-${RegionCode}-oecalc-instance-backup-${EnvType}"
+      Description: Lets AWS Backup protect the history table of this stack.
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/iamp-${RegionCode}-baseline-boundary-${EnvType}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: backup.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup"
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores"
+      Policies:
+        - PolicyName: !Sub "iamp-${RegionCode}-oecalc-instance-use-vault-key-${EnvType}"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: UseVaultKey
+                Effect: Allow
+                Action:
+                  - kms:Encrypt
+                  - kms:Decrypt
+                  - kms:ReEncryptFrom
+                  - kms:ReEncryptTo
+                  - kms:GenerateDataKey
+                  - kms:GenerateDataKeyWithoutPlaintext
+                  - kms:DescribeKey
+                Resource: !GetAtt KeyProd.Arn
+              - Sid: GrantsForBackupOnVaultKey
+                Effect: Allow
+                Action: kms:CreateGrant
+                Resource: !GetAtt KeyProd.Arn
+                Condition:
+                  Bool:
+                    "kms:GrantIsForAWSResource": "true"
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  BackupVault:
+    Type: AWS::Backup::BackupVault
+    Condition: IsProd
+    # The vault is empty of business data at stack deletion only after its recovery points expire.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BackupVaultName: !Sub "bkv-${RegionCode}-oecalc-instance-${EnvType}"
+      EncryptionKeyArn: !GetAtt KeyProd.Arn
+      BackupVaultTags:
+        team-owner: nube-segura
+        project-name: over-engineered-calculator
+        app-name: calc-api
+        repo-name: over-engineered-simple-calculator-instance-version
+        env-type: !Ref EnvType
+
+  BackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Condition: IsProd
+    Properties:
+      BackupPlan:
+        BackupPlanName: !Sub "bkp-${RegionCode}-oecalc-instance-${EnvType}"
+        BackupPlanRule:
+          - RuleName: daily-35-days
+            TargetBackupVault: !Ref BackupVault
+            ScheduleExpression: cron(0 5 * * ? *)
+            StartWindowMinutes: 60
+            CompletionWindowMinutes: 180
+            Lifecycle:
+              DeleteAfterDays: 35
+      BackupPlanTags:
+        team-owner: nube-segura
+        project-name: over-engineered-calculator
+        app-name: calc-api
+        repo-name: over-engineered-simple-calculator-instance-version
+        env-type: !Ref EnvType
+
+  BackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Condition: IsProd
+    Properties:
+      BackupPlanId: !Ref BackupPlan
+      BackupSelection:
+        SelectionName: !Sub "bks-${RegionCode}-oecalc-instance-history-${EnvType}"
+        IamRoleArn: !GetAtt BackupRole.Arn
+        Resources:
+          - !GetAtt HistoryTable.Arn
+
+  # ---------------------------------------------------------------------------
+  # Event bus, archive and rules.
+  # ---------------------------------------------------------------------------
+  EventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Sub "evb-${RegionCode}-oecalc-instance-${EnvType}"
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  EventBusPolicy:
+    Type: AWS::Events::EventBusPolicy
+    Properties:
+      EventBusName: !Ref EventBus
+      StatementId: OnlyThisAccountPutsEvents
+      Statement:
+        Effect: Allow
+        Principal:
+          AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+        Action: events:PutEvents
+        Resource: !GetAtt EventBus.Arn
+
+  EventArchive:
+    Type: AWS::Events::Archive
+    Properties:
+      ArchiveName: !Sub "evba-${RegionCode}-oecalc-instance-${EnvType}"
+      Description: Replay of calculation events after an incident.
+      SourceArn: !GetAtt EventBus.Arn
+      RetentionDays: !Ref EventArchiveRetentionDays
+
+  CalculationPerformedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "evr-${RegionCode}-oecalc-instance-calc-performed-${EnvType}"
+      Description: CalculationPerformed events to the history queue.
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+      EventBusName: !Ref EventBus
+      State: ENABLED
+      EventPattern:
+        source:
+          - calculator.core
+        detail-type:
+          - CalculationPerformed
+      Targets:
+        - Id: history-queue
+          Arn: !GetAtt HistoryQueue.Arn
+          DeadLetterConfig:
+            Arn: !GetAtt EventsDlq.Arn
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 86400
+            MaximumRetryAttempts: 185
+
+  InternalErrorsRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "evr-${RegionCode}-oecalc-instance-internal-errors-${EnvType}"
+      Description: InternalErrorOccurred events to the alerts topic.
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+      EventBusName: !Ref EventBus
+      State: ENABLED
+      EventPattern:
+        source:
+          - calculator.errors
+        detail-type:
+          - InternalErrorOccurred
+      Targets:
+        - Id: alerts-topic
+          Arn: !Ref AlertsTopic
+          DeadLetterConfig:
+            Arn: !GetAtt EventsDlq.Arn
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 86400
+            MaximumRetryAttempts: 185
+
+  # Prod only: failed, aborted or expired backup, copy and restore jobs of AWS Backup (default bus) mail the alerts topic.
+  BackupJobFailedRule:
+    Type: AWS::Events::Rule
+    Condition: IsProd
+    Properties:
+      Name: !Sub "evr-${RegionCode}-oecalc-instance-backup-failed-${EnvType}"
+      Description: AWS Backup jobs that failed, were aborted or expired, to the alerts topic.
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.backup
+        detail-type:
+          - Backup Job State Change
+          - Copy Job State Change
+          - Restore Job State Change
+        detail:
+          state:
+            - FAILED
+            - ABORTED
+            - EXPIRED
+      Targets:
+        - Id: alerts-topic
+          Arn: !Ref AlertsTopic
+          DeadLetterConfig:
+            Arn: !GetAtt EventsDlq.Arn
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 86400
+            MaximumRetryAttempts: 185
+
+  # ---------------------------------------------------------------------------
+  # Queues: history (worker input), history DLQ, events DLQ.
+  # ---------------------------------------------------------------------------
+  HistoryDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "sqs-${RegionCode}-oecalc-instance-history-dlq-${EnvType}"
+      MessageRetentionPeriod: 1209600
+      ReceiveMessageWaitTimeSeconds: 20
+      KmsMasterKeyId: !If [IsProd, !GetAtt KeyProd.Arn, !GetAtt KeyDev.Arn]
+      KmsDataKeyReusePeriodSeconds: 300
+      # Only the history queue may use this queue as its dead-letter queue (name built, not referenced: avoids a cycle).
+      RedriveAllowPolicy:
+        redrivePermission: byQueue
+        sourceQueueArns:
+          - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:sqs-${RegionCode}-oecalc-instance-history-${EnvType}"
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  EventsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "sqs-${RegionCode}-oecalc-instance-events-dlq-${EnvType}"
+      MessageRetentionPeriod: 1209600
+      ReceiveMessageWaitTimeSeconds: 20
+      KmsMasterKeyId: !If [IsProd, !GetAtt KeyProd.Arn, !GetAtt KeyDev.Arn]
+      KmsDataKeyReusePeriodSeconds: 300
+      RedriveAllowPolicy:
+        redrivePermission: denyAll
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  HistoryQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "sqs-${RegionCode}-oecalc-instance-history-${EnvType}"
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 345600
+      ReceiveMessageWaitTimeSeconds: 20
+      KmsMasterKeyId: !If [IsProd, !GetAtt KeyProd.Arn, !GetAtt KeyDev.Arn]
+      KmsDataKeyReusePeriodSeconds: 300
+      # Source queue only: nobody may use it as a dead-letter queue.
+      RedriveAllowPolicy:
+        redrivePermission: denyAll
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt HistoryDlq.Arn
+        maxReceiveCount: 3
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  HistoryQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref HistoryQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CalculationRuleSends
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt HistoryQueue.Arn
+            Condition:
+              ArnEquals:
+                "aws:SourceArn": !GetAtt CalculationPerformedRule.Arn
+          - Sid: DenyWithoutTls
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:ChangeMessageVisibility
+              - sqs:GetQueueAttributes
+              - sqs:PurgeQueue
+            Resource: !GetAtt HistoryQueue.Arn
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  HistoryDlqPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref HistoryDlq
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyWithoutTls
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:ChangeMessageVisibility
+              - sqs:GetQueueAttributes
+              - sqs:PurgeQueue
+            Resource: !GetAtt HistoryDlq.Arn
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  EventsDlqPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref EventsDlq
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: RulesDeadLetter
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt EventsDlq.Arn
+            Condition:
+              ArnEquals:
+                "aws:SourceArn":
+                  - !GetAtt CalculationPerformedRule.Arn
+                  - !GetAtt InternalErrorsRule.Arn
+                  - !If [IsProd, !GetAtt BackupJobFailedRule.Arn, !Ref "AWS::NoValue"]
+                  # Default-bus rules of the app stack, named here (not imported) to avoid a circular dependency.
+                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evr-${RegionCode}-oecalc-instance-launch-failed-${EnvType}"
+                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evr-${RegionCode}-oecalc-instance-deploy-failed-${EnvType}"
+          - Sid: DenyWithoutTls
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:ChangeMessageVisibility
+              - sqs:GetQueueAttributes
+              - sqs:PurgeQueue
+            Resource: !GetAtt EventsDlq.Arn
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  # ---------------------------------------------------------------------------
+  # Alerts topic with the email subscription (confirmation by the recipient).
+  # ---------------------------------------------------------------------------
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "sns-${RegionCode}-oecalc-instance-alerts-${EnvType}"
+      KmsMasterKeyId: !If [IsProd, !GetAtt KeyProd.Arn, !GetAtt KeyDev.Arn]
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  AlertsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref AlertsTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: RulesPublish
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertsTopic
+            Condition:
+              ArnEquals:
+                "aws:SourceArn":
+                  - !GetAtt InternalErrorsRule.Arn
+                  - !If [IsProd, !GetAtt BackupJobFailedRule.Arn, !Ref "AWS::NoValue"]
+                  # Rules of the app stack on the default bus (names fixed by the design).
+                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evr-${RegionCode}-oecalc-instance-launch-failed-${EnvType}"
+                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evr-${RegionCode}-oecalc-instance-deploy-failed-${EnvType}"
+          - Sid: AlarmsPublish
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertsTopic
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+              ArnLike:
+                "aws:SourceArn": !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:alrm-${RegionCode}-oecalc-instance-*-${EnvType}"
+          - Sid: DenyWithoutTls
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - sns:Publish
+              - sns:Subscribe
+            Resource: !Ref AlertsTopic
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  AlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertsTopic
+      Protocol: email
+      Endpoint: !Ref SupportEmail
+
+Outputs:
+  KeyArn:
+    Description: Customer managed key of the stack.
+    Value: !If [IsProd, !GetAtt KeyProd.Arn, !GetAtt KeyDev.Arn]
+    Export:
+      Name: !Sub "${AWS::StackName}-KeyArn"
+  KeyAliasName:
+    Description: Alias of the key.
+    Value: !Ref KeyAlias
+    Export:
+      Name: !Sub "${AWS::StackName}-KeyAliasName"
+  HistoryTableName:
+    Description: History table name.
+    Value: !Ref HistoryTable
+    Export:
+      Name: !Sub "${AWS::StackName}-HistoryTableName"
+  HistoryTableArn:
+    Description: History table ARN.
+    Value: !GetAtt HistoryTable.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-HistoryTableArn"
+  EventBusName:
+    Description: Event bus name.
+    Value: !Ref EventBus
+    Export:
+      Name: !Sub "${AWS::StackName}-EventBusName"
+  EventBusArn:
+    Description: Event bus ARN.
+    Value: !GetAtt EventBus.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-EventBusArn"
+  HistoryQueueUrl:
+    Description: History queue URL.
+    Value: !Ref HistoryQueue
+    Export:
+      Name: !Sub "${AWS::StackName}-HistoryQueueUrl"
+  HistoryQueueArn:
+    Description: History queue ARN.
+    Value: !GetAtt HistoryQueue.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-HistoryQueueArn"
+  HistoryQueueName:
+    Description: History queue name (alarm dimension).
+    Value: !GetAtt HistoryQueue.QueueName
+    Export:
+      Name: !Sub "${AWS::StackName}-HistoryQueueName"
+  HistoryDlqName:
+    Description: History dead-letter queue name (alarm dimension).
+    Value: !GetAtt HistoryDlq.QueueName
+    Export:
+      Name: !Sub "${AWS::StackName}-HistoryDlqName"
+  EventsDlqName:
+    Description: Events dead-letter queue name (alarm dimension).
+    Value: !GetAtt EventsDlq.QueueName
+    Export:
+      Name: !Sub "${AWS::StackName}-EventsDlqName"
+  AlertsTopicArn:
+    Description: Alerts topic ARN.
+    Value: !Ref AlertsTopic
+    Export:
+      Name: !Sub "${AWS::StackName}-AlertsTopicArn"

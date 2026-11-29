@@ -1,0 +1,1527 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Compute, API and edge stack of the instance backend: security groups, instance role, log groups and metric
+  filters, launch template, Auto Scaling group with its policies and drain hook, internet-facing load balancer,
+  target group, HTTPS listener, log buckets, published parameters, alarms, the dev night mute rule and the
+  default-bus rules. Network and data values are read with Fn::ImportValue. Environment- and region-agnostic;
+  per-environment values come from the parameter files, deploy-time values from the workflow.
+
+Parameters:
+  EnvType:
+    Type: String
+    Description: Environment type; it is the last segment of every name and the env-type tag.
+    AllowedValues: [dev, prod]
+  RegionCode:
+    Type: String
+    Description: Region of the stack without dashes (for example useast2); the region segment of every name.
+    AllowedPattern: "^[a-z]{2}[a-z]+[0-9]$"
+  InstanceType:
+    Type: String
+    Description: Burstable Graviton instance type (t4g.micro dev, t4g.small prod); standard credit mode.
+    AllowedValues: [t4g.micro, t4g.small]
+  MinSize:
+    Type: Number
+    Description: Minimum instances (dev 1, prod 2 in two zones). Also the signal count of the creation policy and the instances kept in service by a rolling update.
+    MinValue: 1
+    MaxValue: 3
+  MaxSize:
+    Type: Number
+    Description: Maximum instances (dev 2, prod 4); the only cost guard until a web ACL exists. Must be larger than MinSize.
+    MinValue: 2
+    MaxValue: 4
+  CpuTargetPercent:
+    Type: Number
+    Description: Average CPU target of the target tracking policy, the burst baseline of the instance type (dev 10, prod 20).
+    MinValue: 5
+    MaxValue: 70
+  LogRetentionDays:
+    Type: Number
+    Description: Retention of the three instance log groups in days (14 dev, 90 prod).
+    AllowedValues: [14, 30, 60, 90, 120, 150, 180, 365]
+  AlbLogRetentionDays:
+    Type: Number
+    Description: Retention of the load balancer access logs in days (14 dev, 90 prod).
+    MinValue: 1
+    MaxValue: 365
+  WebAclArn:
+    Type: String
+    Description: Optional regional web ACL to associate with the load balancer. Empty in spec 001 (DEV-02, backlog IB-03).
+    Default: ""
+    AllowedPattern: "^(arn:aws:wafv2:[a-z0-9-]+:[0-9]{12}:regional/webacl/[A-Za-z0-9_-]+/[A-Za-z0-9-]+)?$"
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Description: Public Amazon Linux 2023 arm64 image, resolved at deploy time (DEV-03). A new image arrives only with a deployment.
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+  ArtifactsBucketName:
+    Type: String
+    Description: SAM artifacts bucket of the accounts baseline (GitHub environment variable ARTIFACTS_BUCKET_NAME). Holds the application bundle.
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+  BundleKey:
+    Type: String
+    Description: Object key of the application bundle, over-engineered-simple-calculator-instance-version/<env>/<commit>.tar.gz (set by the workflow).
+    AllowedPattern: "^[A-Za-z0-9._/-]{1,512}$"
+  BundleSha256:
+    Type: String
+    Description: SHA-256 of the bundle, lowercase hexadecimal; the instance refuses a different digest.
+    AllowedPattern: "^[0-9a-f]{64}$"
+  AllowedOrigin:
+    Type: String
+    Description: CORS origin of the API ("*" in dev, the web page origin in prod); GitHub environment variable ALLOWED_ORIGIN.
+    AllowedPattern: "^(\\*|https://[A-Za-z0-9.-]+(:[0-9]+)?)$"
+  CognitoUserPoolId:
+    Type: String
+    Description: Cognito user pool id (an identifier, not a secret); GitHub environment variable COGNITO_USER_POOL_ID.
+    AllowedPattern: "^[a-z]{2}-[a-z]+-[0-9]_[A-Za-z0-9]+$"
+  CognitoAppClientId:
+    Type: String
+    Description: Cognito app client id (an identifier, not a secret); GitHub environment variable COGNITO_APP_CLIENT_ID.
+    AllowedPattern: "^[a-z0-9]{20,}$"
+  CertificateArn:
+    Type: String
+    Description: ACM certificate of the listener, resolved by the workflow from /oecalc/<env>/api-certificate-arn.
+    AllowedPattern: "^arn:aws:acm:[a-z0-9-]+:[0-9]{12}:certificate/[A-Za-z0-9-]+$"
+  SessionLogGroupName:
+    Type: String
+    Description: Log group that receives the Session Manager transcripts (destination of the accounts baseline preferences document).
+    AllowedPattern: "^[A-Za-z0-9_./#-]{1,512}$"
+  ElbLogDeliveryAccountId:
+    Type: String
+    Description: Optional AWS-owned load balancer log delivery account of the region, for regions that predate August 2022. Empty uses the service principal only. Never stored in a file.
+    Default: ""
+    AllowedPattern: "^([0-9]{12})?$"
+
+Rules:
+  ProdKeepsTwoInstancesInTwoZones:
+    RuleCondition: !Equals [!Ref EnvType, prod]
+    Assertions:
+      - Assert: !Contains [["2", "3"], !Ref MinSize]
+        AssertDescription: Prod keeps at least two instances (one per zone).
+  RollingUpdateNeedsRoomForOneMore:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref MinSize, !Ref MaxSize]]
+        AssertDescription: MaxSize must be larger than MinSize so a rolling update can launch one extra instance.
+
+Conditions:
+  IsProd: !Equals [!Ref EnvType, prod]
+  IsDev: !Equals [!Ref EnvType, dev]
+  HasWebAcl: !Not [!Equals [!Ref WebAclArn, ""]]
+  HasElbLogDeliveryAccount: !Not [!Equals [!Ref ElbLogDeliveryAccountId, ""]]
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Security groups (ADR 0001): the load balancer takes HTTPS from the internet and talks only to the
+  # instance group on 8443; the instances take 8443 from the load balancer group only. No port 22.
+  # The instance ingress rule is a separate resource so the two groups do not reference each other inline.
+  # ---------------------------------------------------------------------------
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub "sgp-${RegionCode}-oecalc-instance-alb-${EnvType}"
+      GroupDescription: Internet-facing load balancer of the instance backend (HTTPS in, instance port out)
+      VpcId: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-VpcId"}
+      SecurityGroupIngress:
+        - Description: HTTPS from the internet to the public load balancer
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - Description: Instance port to the instance security group only
+          IpProtocol: tcp
+          FromPort: 8443
+          ToPort: 8443
+          DestinationSecurityGroupId: !GetAtt InstanceSecurityGroup.GroupId
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub "sgp-${RegionCode}-oecalc-instance-app-${EnvType}"
+      GroupDescription: Instances of the instance backend (API port from the load balancer, HTTPS out)
+      VpcId: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-VpcId"}
+      # No inline ingress: the only rule is InstanceFromAlbIngress. Egress TCP 443 to any IPv4 host (NAT gateway and
+      # gateway endpoints) is accepted deviation DEV-08 (backlog IB-04).
+      SecurityGroupEgress:
+        - Description: HTTPS to AWS APIs and the token issuer keys through the NAT gateway and gateway endpoints
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  InstanceFromAlbIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt InstanceSecurityGroup.GroupId
+      Description: API port from the load balancer security group only
+      IpProtocol: tcp
+      FromPort: 8443
+      ToPort: 8443
+      SourceSecurityGroupId: !GetAtt AlbSecurityGroup.GroupId
+
+  # ---------------------------------------------------------------------------
+  # Instance role and profile (design review 3.11, S-08). Resource names that belong to this stack or to the
+  # group are built, not referenced, so the role does not depend on the group that uses it.
+  # ---------------------------------------------------------------------------
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "iamr-${RegionCode}-oecalc-instance-ec2-${EnvType}"
+      Description: Runtime role of the instances; least privilege, no iam, sts, secrets or parameter reads.
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/iamp-${RegionCode}-baseline-boundary-${EnvType}"
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: !Sub "iamp-${RegionCode}-oecalc-instance-runtime-${EnvType}"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: PublishCalculationEvents
+                Effect: Allow
+                Action: events:PutEvents
+                Resource: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-EventBusArn"}
+              - Sid: ConsumeHistoryQueue
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                Resource: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryQueueArn"}
+              - Sid: HistoryTableThroughTheGatewayEndpoint
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:Query
+                Resource:
+                  - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryTableArn"}
+                  - Fn::Sub:
+                      - "${TableArn}/index/*"
+                      - TableArn: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryTableArn"}
+                Condition:
+                  StringEquals:
+                    "aws:SourceVpce": {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-DynamoDbEndpointId"}
+              - Sid: DataKeyThroughQueueAndTableOnly
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                  - kms:DescribeKey
+                Resource: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-KeyArn"}
+                Condition:
+                  StringEquals:
+                    "kms:ViaService":
+                      - !Sub "sqs.${AWS::Region}.amazonaws.com"
+                      - !Sub "dynamodb.${AWS::Region}.amazonaws.com"
+              - Sid: BundleOfThisEnvironmentThroughTheGatewayEndpoint
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${ArtifactsBucketName}/over-engineered-simple-calculator-instance-version/${EnvType}/*"
+                Condition:
+                  StringEquals:
+                    "aws:SourceVpce": {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-S3EndpointId"}
+              - Sid: SignalThisStack
+                Effect: Allow
+                Action: cloudformation:SignalResource
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AWS::StackName}/*"
+              - Sid: ReadTargetHealth
+                Effect: Allow
+                Action: elasticloadbalancing:DescribeTargetHealth
+                # No resource-level permissions for this action.
+                Resource: "*"
+              - Sid: CompleteTheDrainHookOfThisGroup
+                Effect: Allow
+                Action: autoscaling:CompleteLifecycleAction
+                Resource: !Sub "arn:${AWS::Partition}:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/asg-${RegionCode}-oecalc-instance-${EnvType}"
+              - Sid: ShipLogsToTheThreeGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource:
+                  - !GetAtt ApiLogGroup.Arn
+                  - !GetAtt WorkerLogGroup.Arn
+                  - !GetAtt SystemLogGroup.Arn
+              - Sid: ListLogGroupsForTheAgent
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                # List action without resource-level permissions.
+                Resource: "*"
+        - PolicyName: !Sub "iamp-${RegionCode}-oecalc-instance-session-${EnvType}"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SessionManagerChannels
+                Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                # These actions do not support resource-level permissions.
+                Resource: "*"
+              - Sid: SessionTranscripts
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${SessionLogGroupName}:*"
+        - !If
+          - IsProd
+          - PolicyName: !Sub "iamp-${RegionCode}-oecalc-instance-tracing-${EnvType}"
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Sid: WriteTraces
+                  Effect: Allow
+                  Action:
+                    - xray:PutTraceSegments
+                    - xray:PutTelemetryRecords
+                  # No resource-level permissions; sampling is local, so no sampling-rule reads.
+                  Resource: "*"
+          - !Ref AWS::NoValue
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  # The instance profile type has no Tags property: it is the one taggable-by-API resource that cannot carry the five tags here.
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "iamip-${RegionCode}-oecalc-instance-ec2-${EnvType}"
+      Roles:
+        - !Ref InstanceRole
+
+  # ---------------------------------------------------------------------------
+  # Log groups (names fixed by the agent configuration) and the three metric filters behind the worker and
+  # notifier alarms. Dev keeps the default encryption (DEV-10); prod uses the customer managed key.
+  # ---------------------------------------------------------------------------
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: Accepted deviation DEV-10 - dev log groups keep the default encryption; the key is set under IsProd.
+    Properties:
+      LogGroupName: !Sub "lg-${RegionCode}-oecalc-instance-api-${EnvType}"
+      RetentionInDays: !Ref LogRetentionDays
+      KmsKeyId: !If [IsProd, {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-KeyArn"}, !Ref "AWS::NoValue"]
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  WorkerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: Accepted deviation DEV-10 - dev log groups keep the default encryption; the key is set under IsProd.
+    Properties:
+      LogGroupName: !Sub "lg-${RegionCode}-oecalc-instance-worker-${EnvType}"
+      RetentionInDays: !Ref LogRetentionDays
+      KmsKeyId: !If [IsProd, {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-KeyArn"}, !Ref "AWS::NoValue"]
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  SystemLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: Accepted deviation DEV-10 - dev log groups keep the default encryption; the key is set under IsProd.
+    Properties:
+      LogGroupName: !Sub "lg-${RegionCode}-oecalc-instance-system-${EnvType}"
+      RetentionInDays: !Ref LogRetentionDays
+      KmsKeyId: !If [IsProd, {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-KeyArn"}, !Ref "AWS::NoValue"]
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  # The logs are JSON lines (core logging): a failed message carries outcome "failed", the worker writes the
+  # "alive" message every 60 s, and a failed error notification logs ERROR_NOTIFIER_FAILED.
+  WorkerFailedMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref WorkerLogGroup
+      FilterPattern: '{ $.outcome = "failed" }'
+      MetricTransformations:
+        - MetricNamespace: OecalcInstance
+          MetricName: WorkerMessageFailed
+          MetricValue: "1"
+          Unit: Count
+
+  WorkerAliveMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref WorkerLogGroup
+      FilterPattern: '{ $.message = "alive" }'
+      MetricTransformations:
+        - MetricNamespace: OecalcInstance
+          MetricName: WorkerAlive
+          MetricValue: "1"
+          Unit: Count
+
+  NotifierFailedMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ApiLogGroup
+      FilterPattern: '{ $.message = "ERROR_NOTIFIER_FAILED" }'
+      MetricTransformations:
+        - MetricNamespace: OecalcInstance
+          MetricName: ErrorNotifierFailed
+          MetricValue: "1"
+          Unit: Count
+
+  # ---------------------------------------------------------------------------
+  # Launch template (ADR 0003): Amazon Linux 2023 arm64, IMDSv2 with hop limit 1, no key pair, no public address,
+  # encrypted gp3 root volume deleted on termination, standard credit mode, user data of task 12.2.
+  # The user data below is aws/instance/user-data.sh character for character (checked by the milestone script);
+  # only the dollar-brace placeholders are substituted. It carries identifiers and names, never a secret.
+  # ---------------------------------------------------------------------------
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "lt-${RegionCode}-oecalc-instance-${EnvType}"
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Arn: !GetAtt InstanceProfile.Arn
+        # EC2-13: termination protection in prod; Auto Scaling terminations are not blocked by it.
+        DisableApiTermination: !If [IsProd, true, false]
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+        CreditSpecification:
+          CpuCredits: standard
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: false
+            DeleteOnTermination: true
+            Groups:
+              - !GetAtt InstanceSecurityGroup.GroupId
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeType: gp3
+              VolumeSize: 8
+              Encrypted: true
+              DeleteOnTermination: true
+        UserData:
+          Fn::Base64:
+            Fn::Sub:
+              - |
+                #!/bin/bash
+                # Launch template user data (task 12.2). The app template fills the dollar-brace placeholders below with Fn::Sub
+                # (the file has no other brace expansion on purpose; the comments must not contain any either). Only plain configuration and resource names: no secret.
+                # It downloads the bundle, refuses a SHA-256 mismatch before extracting, then runs the bootstrap from the bundle.
+                # shellcheck disable=SC2016
+                set -eu -o pipefail
+
+                BUNDLE_BUCKET='${ArtifactsBucketName}'
+                BUNDLE_KEY='${BundleKey}'
+                BUNDLE_SHA256='${BundleSha256}'
+                export ENVIRONMENT='${EnvType}'
+                export ALLOWED_ORIGIN='${AllowedOrigin}'
+                export COGNITO_USER_POOL_ID='${CognitoUserPoolId}'
+                export COGNITO_APP_CLIENT_ID='${CognitoAppClientId}'
+                export AWS_REGION='${AWS::Region}'
+                export HISTORY_TABLE_NAME='${HistoryTableName}'
+                export HISTORY_INDEX_NAME='${HistoryIndexName}'
+                export EVENT_BUS_NAME='${EventBusName}'
+                export HISTORY_QUEUE_URL='${HistoryQueueUrl}'
+                export AUTOSCALING_GROUP_NAME='${AutoScalingGroupName}'
+                export LIFECYCLE_HOOK_NAME='${LifecycleHookName}'
+                export TARGET_GROUP_ARN='${TargetGroupArn}'
+                export STACK_NAME='${AWS::StackName}'
+                export SIGNAL_RESOURCE_ID='AutoScalingGroup'
+                export AWS_DEFAULT_REGION="$AWS_REGION"
+
+                TOKEN="$(curl -sf -m 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)"
+                INSTANCE_ID="$(curl -sf -m 5 -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)"
+                export INSTANCE_ID
+
+                fail() {
+                  echo "user-data: $1" >&2
+                  aws cloudformation signal-resource --stack-name "$STACK_NAME" --logical-resource-id "$SIGNAL_RESOURCE_ID" \
+                    --unique-id "$INSTANCE_ID" --status FAILURE --region "$AWS_REGION" > /dev/null 2>&1 || true
+                  exit 1
+                }
+
+                [[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "the bundle SHA-256 is not a lowercase hexadecimal digest"
+                work="$(mktemp -d /var/tmp/bundle.XXXXXX)"
+                aws s3 cp "s3://$BUNDLE_BUCKET/$BUNDLE_KEY" "$work/bundle.tar.gz" --only-show-errors || fail "bundle download failed"
+                echo "$BUNDLE_SHA256  $work/bundle.tar.gz" | sha256sum --check --status || fail "bundle SHA-256 mismatch"
+                mkdir -p /opt/calc
+                tar -xzf "$work/bundle.tar.gz" -C /opt/calc --no-same-owner || fail "bundle extraction failed"
+                rm -rf "$work"
+                exec /opt/calc/instance/bootstrap.sh
+              - HistoryTableName: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryTableName"}
+                HistoryIndexName: by-occurred-at
+                EventBusName: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-EventBusName"}
+                HistoryQueueUrl: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryQueueUrl"}
+                AutoScalingGroupName: !Sub "asg-${RegionCode}-oecalc-instance-${EnvType}"
+                LifecycleHookName: !Sub "asgh-${RegionCode}-oecalc-instance-drain-${EnvType}"
+                TargetGroupArn: !Ref TargetGroup
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - {Key: Name, Value: !Sub "ec2-${RegionCode}-oecalc-instance-${EnvType}"}
+              - {Key: team-owner, Value: nube-segura}
+              - {Key: project-name, Value: over-engineered-calculator}
+              - {Key: app-name, Value: calc-api}
+              - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+              - {Key: env-type, Value: !Ref EnvType}
+          - ResourceType: volume
+            Tags:
+              - {Key: Name, Value: !Sub "ebs-${RegionCode}-oecalc-instance-${EnvType}"}
+              - {Key: team-owner, Value: nube-segura}
+              - {Key: project-name, Value: over-engineered-calculator}
+              - {Key: app-name, Value: calc-api}
+              - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+              - {Key: env-type, Value: !Ref EnvType}
+          - ResourceType: network-interface
+            Tags:
+              - {Key: team-owner, Value: nube-segura}
+              - {Key: project-name, Value: over-engineered-calculator}
+              - {Key: app-name, Value: calc-api}
+              - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+              - {Key: env-type, Value: !Ref EnvType}
+      TagSpecifications:
+        - ResourceType: launch-template
+          Tags:
+            - {Key: team-owner, Value: nube-segura}
+            - {Key: project-name, Value: over-engineered-calculator}
+            - {Key: app-name, Value: calc-api}
+            - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+            - {Key: env-type, Value: !Ref EnvType}
+
+  # ---------------------------------------------------------------------------
+  # Auto Scaling group (ADR 0003, ADR 0004). The name is fixed and repeated with Sub where the group name is
+  # needed before the group exists (user data, role, hook), so nothing refers back to the group. No
+  # DesiredCapacity: every deployment keeps the scaled capacity. CreationPolicy and UpdatePolicy exactly as ADR 0004:
+  # the instance signals only after the load balancer reports its target healthy.
+  # ---------------------------------------------------------------------------
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    # The listener must exist before the first instance registers, or its target never leaves "unused".
+    DependsOn: HttpsListener
+    CreationPolicy:
+      AutoScalingCreationPolicy:
+        MinSuccessfulInstancesPercent: 100
+      ResourceSignal:
+        Count: !Ref MinSize
+        Timeout: PT15M
+    UpdatePolicy:
+      AutoScalingRollingUpdate:
+        MaxBatchSize: 1
+        MinInstancesInService: !Ref MinSize
+        MinSuccessfulInstancesPercent: 100
+        WaitOnResourceSignals: true
+        PauseTime: PT15M
+        SuspendProcesses:
+          - HealthCheck
+          - ReplaceUnhealthy
+          - AZRebalance
+          - AlarmNotification
+          - ScheduledActions
+    Properties:
+      AutoScalingGroupName: !Sub "asg-${RegionCode}-oecalc-instance-${EnvType}"
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: !Ref MinSize
+      MaxSize: !Ref MaxSize
+      VPCZoneIdentifier:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-PrivateSubnetAId"}
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-PrivateSubnetBId"}
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 300
+      DefaultInstanceWarmup: 120
+      MetricsCollection:
+        - Granularity: 1Minute
+      Tags:
+        - {Key: Name, Value: !Sub "ec2-${RegionCode}-oecalc-instance-${EnvType}", PropagateAtLaunch: true}
+        - {Key: team-owner, Value: nube-segura, PropagateAtLaunch: true}
+        - {Key: project-name, Value: over-engineered-calculator, PropagateAtLaunch: true}
+        - {Key: app-name, Value: calc-api, PropagateAtLaunch: true}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version, PropagateAtLaunch: true}
+        - {Key: env-type, Value: !Ref EnvType, PropagateAtLaunch: true}
+
+  # Drain: the worker stops polling, finishes in-flight messages and completes the hook (default result CONTINUE).
+  DrainLifecycleHook:
+    Type: AWS::AutoScaling::LifecycleHook
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      LifecycleHookName: !Sub "asgh-${RegionCode}-oecalc-instance-drain-${EnvType}"
+      LifecycleTransition: autoscaling:EC2_INSTANCE_TERMINATING
+      HeartbeatTimeout: 90
+      DefaultResult: CONTINUE
+
+  RequestsPerTargetPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    DependsOn: HttpsListener
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ALBRequestCountPerTarget
+          ResourceLabel: !Sub "${LoadBalancer.LoadBalancerFullName}/${TargetGroup.TargetGroupFullName}"
+        TargetValue: 1000
+
+  CpuTargetPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: !Ref CpuTargetPercent
+
+  # ---------------------------------------------------------------------------
+  # Load balancer, target group and listener (ADR 0001, ADR 0005). The keep-alive of the API is 65 s, so the
+  # idle timeout stays at 60 s. Names: alb and tg are 31 characters in dev and 32 in prod (limit 32).
+  # ---------------------------------------------------------------------------
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    DependsOn: AlbLogsBucketPolicy
+    Properties:
+      Name: !Sub "alb-${RegionCode}-oecalc-instance-${EnvType}"
+      Type: application
+      Scheme: internet-facing
+      IpAddressType: ipv4
+      Subnets:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-PublicSubnetAId"}
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-PublicSubnetBId"}
+      SecurityGroups:
+        - !GetAtt AlbSecurityGroup.GroupId
+      LoadBalancerAttributes:
+        - {Key: deletion_protection.enabled, Value: !If [IsProd, "true", "false"]}
+        - {Key: access_logs.s3.enabled, Value: "true"}
+        - {Key: access_logs.s3.bucket, Value: !Ref AlbLogsBucket}
+        - {Key: access_logs.s3.prefix, Value: alb}
+        - {Key: routing.http.drop_invalid_header_fields.enabled, Value: "true"}
+        - {Key: routing.http.desync_mitigation_mode, Value: defensive}
+        - {Key: idle_timeout.timeout_seconds, Value: "60"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "tg-${RegionCode}-oecalc-instance-${EnvType}"
+      TargetType: instance
+      Protocol: HTTPS
+      Port: 8443
+      VpcId: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-VpcId"}
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTPS
+      HealthCheckPort: traffic-port
+      HealthCheckPath: /api/instance/v1/health
+      HealthCheckIntervalSeconds: 10
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      Matcher:
+        HttpCode: "200"
+      TargetGroupAttributes:
+        - {Key: deregistration_delay.timeout_seconds, Value: "30"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates:
+        - CertificateArn: !Ref CertificateArn
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  # Optional: only when a regional web ACL exists (DEV-02, backlog IB-03). No web ACL or rule is created here.
+  WebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Condition: HasWebAcl
+    DependsOn: HttpsListener
+    Properties:
+      ResourceArn: !Ref LoadBalancer
+      WebACLArn: !Ref WebAclArn
+
+  # ---------------------------------------------------------------------------
+  # Log buckets. Load balancer log delivery and server access log delivery support SSE-S3 only (exception to
+  # S3-10 and S3-11, design review 3.12). Outside the backup plan (DEV-09). Versioning on, noncurrent versions
+  # expire after one day, retention 14 days dev and 90 days prod. The destination of the server access logs
+  # exists in prod only (S3-14); dev has none (non-prod setting). Deleting a stack that holds log objects needs
+  # the buckets emptied first.
+  # ---------------------------------------------------------------------------
+  AlbLogsBucket:
+    Type: AWS::S3::Bucket
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_18
+            comment: Server access logging is a prod-only setting (S3-14, design review 3.10); it is on under IsProd and off in dev by design.
+          - id: CKV_AWS_145
+            comment: SSE-S3 is the only encryption that load balancer log delivery supports (design review 3.12).
+    Properties:
+      BucketName: !Sub "bckt-${RegionCode}-oecalc-instance-alblogs-${AWS::AccountId}-${EnvType}"
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-access-logs
+            Status: Enabled
+            ExpirationInDays: !Ref AlbLogRetentionDays
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+          - Id: remove-expired-delete-markers
+            Status: Enabled
+            ExpiredObjectDeleteMarker: true
+      LoggingConfiguration: !If
+        - IsProd
+        - DestinationBucketName: !Ref ServerLogsBucket
+          LogFilePrefix: alblogs/
+        - !Ref "AWS::NoValue"
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlbLogsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AlbLogsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyWithoutTls
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt AlbLogsBucket.Arn
+              - !Sub "${AlbLogsBucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+          - Sid: LoadBalancerLogDelivery
+            Effect: Allow
+            Principal:
+              Service: logdelivery.elasticloadbalancing.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub "${AlbLogsBucket.Arn}/alb/AWSLogs/${AWS::AccountId}/*"
+          - !If
+            - HasElbLogDeliveryAccount
+            - Sid: LoadBalancerLogDeliveryRegionalAccount
+              Effect: Allow
+              Principal:
+                AWS: !Sub "arn:${AWS::Partition}:iam::${ElbLogDeliveryAccountId}:root"
+              Action: s3:PutObject
+              Resource: !Sub "${AlbLogsBucket.Arn}/alb/AWSLogs/${AWS::AccountId}/*"
+            - !Ref "AWS::NoValue"
+
+  ServerLogsBucket:
+    Type: AWS::S3::Bucket
+    Condition: IsProd
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_18
+            comment: This bucket receives the server access logs; it has no access logging of itself (design review 3.10).
+          - id: CKV_AWS_145
+            comment: SSE-S3 is the only encryption that server access log delivery supports (design review 3.12).
+    Properties:
+      BucketName: !Sub "bckt-${RegionCode}-oecalc-instance-s3logs-${AWS::AccountId}-${EnvType}"
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-server-access-logs
+            Status: Enabled
+            ExpirationInDays: 90
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+          - Id: remove-expired-delete-markers
+            Status: Enabled
+            ExpiredObjectDeleteMarker: true
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  ServerLogsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: IsProd
+    Properties:
+      Bucket: !Ref ServerLogsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyWithoutTls
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt ServerLogsBucket.Arn
+              - !Sub "${ServerLogsBucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+          - Sid: ServerAccessLogDeliveryOfTheAlbLogsBucket
+            Effect: Allow
+            Principal:
+              Service: logging.s3.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub "${ServerLogsBucket.Arn}/alblogs/*"
+            Condition:
+              ArnEquals:
+                # Name built, not referenced: the source bucket refers to this one for its logging destination.
+                "aws:SourceArn": !Sub "arn:${AWS::Partition}:s3:::bckt-${RegionCode}-oecalc-instance-alblogs-${AWS::AccountId}-${EnvType}"
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+
+  # ---------------------------------------------------------------------------
+  # Published for shared-resources (alias target of the weighted record). No DNS record here.
+  # ---------------------------------------------------------------------------
+  ApiDnsNameParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/oecalc/${EnvType}/api-backends/instance/dns-name"
+      Description: DNS name of the instance backend load balancer (alias target).
+      Type: String
+      Tier: Standard
+      Value: !GetAtt LoadBalancer.DNSName
+      Tags:
+        team-owner: nube-segura
+        project-name: over-engineered-calculator
+        app-name: calc-api
+        repo-name: over-engineered-simple-calculator-instance-version
+        env-type: !Ref EnvType
+
+  ApiHostedZoneIdParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/oecalc/${EnvType}/api-backends/instance/hosted-zone-id"
+      Description: Hosted zone id of the instance backend load balancer (alias target).
+      Type: String
+      Tier: Standard
+      Value: !GetAtt LoadBalancer.CanonicalHostedZoneID
+      Tags:
+        team-owner: nube-segura
+        project-name: over-engineered-calculator
+        app-name: calc-api
+        repo-name: over-engineered-simple-calculator-instance-version
+        env-type: !Ref EnvType
+
+  # ---------------------------------------------------------------------------
+  # Alarms (requirements 7.10 and 9.5): 14 in both environments, 2 prod-only (NAT gateway) and 2 dev-only
+  # (switch function), 16 per environment. Every alarm notifies the alerts topic on ALARM and OK. Names match the
+  # alarm statements of the key and topic policies of the data stack (alrm-<region>-oecalc-instance-*-<env>).
+  # The alarms that would ring while the group is still being created wait for it (DependsOn).
+  # ---------------------------------------------------------------------------
+  AlarmUnhealthyHosts:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: AutoScalingGroup
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-unhealthy-hosts-${EnvType}"
+      AlarmDescription: "At least one registered instance has failed the load balancer health check for 3 minutes. Look at the target group health reasons and the worker heartbeat on that instance."
+      Namespace: AWS/ApplicationELB
+      MetricName: UnHealthyHostCount
+      Dimensions:
+        - {Name: LoadBalancer, Value: !GetAtt LoadBalancer.LoadBalancerFullName}
+        - {Name: TargetGroup, Value: !GetAtt TargetGroup.TargetGroupFullName}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmHealthyBelowMin:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: AutoScalingGroup
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-healthy-below-min-${EnvType}"
+      AlarmDescription: "Fewer healthy instances than the minimum capacity for 3 minutes (no data counts as breaching). Check the Auto Scaling activity and the launch failure alerts."
+      Namespace: AWS/ApplicationELB
+      MetricName: HealthyHostCount
+      Dimensions:
+        - {Name: LoadBalancer, Value: !GetAtt LoadBalancer.LoadBalancerFullName}
+        - {Name: TargetGroup, Value: !GetAtt TargetGroup.TargetGroupFullName}
+      Statistic: Minimum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: !Ref MinSize
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmTarget5xx:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: AutoScalingGroup
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-target-5xx-${EnvType}"
+      AlarmDescription: "The instances returned at least 5 server errors in 5 minutes. Read the API log group for the request ids. Muted at night in dev."
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_Target_5XX_Count
+      Dimensions:
+        - {Name: LoadBalancer, Value: !GetAtt LoadBalancer.LoadBalancerFullName}
+        - {Name: TargetGroup, Value: !GetAtt TargetGroup.TargetGroupFullName}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmElb5xx:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: AutoScalingGroup
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-elb-5xx-${EnvType}"
+      AlarmDescription: "The load balancer itself returned at least 5 server errors in 5 minutes (no healthy target, rejected connections). Read the access logs for the error reason."
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_ELB_5XX_Count
+      Dimensions:
+        - {Name: LoadBalancer, Value: !GetAtt LoadBalancer.LoadBalancerFullName}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmHistoryDlq:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-history-dlq-${EnvType}"
+      AlarmDescription: "A history message reached the dead-letter queue after 3 failed receives. Inspect it and redrive or discard."
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - {Name: QueueName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryDlqName"}}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmEventsDlq:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-events-dlq-${EnvType}"
+      AlarmDescription: "An event could not be delivered to its target and reached the events dead-letter queue. Inspect it and replay from the archive if needed."
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - {Name: QueueName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-EventsDlqName"}}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmQueueAge:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-queue-age-${EnvType}"
+      AlarmDescription: "The oldest history message is at least 10 minutes old: the worker is not consuming. Check the worker log group and heartbeat."
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - {Name: QueueName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryQueueName"}}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 600
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmWorkerFailed:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-worker-failed-${EnvType}"
+      AlarmDescription: "The worker failed to process at least one message (outcome failed in the worker log). Muted at night in dev."
+      Namespace: OecalcInstance
+      MetricName: WorkerMessageFailed
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmWorkerHeartbeat:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: AutoScalingGroup
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-worker-heartbeat-${EnvType}"
+      AlarmDescription: "No worker 'alive' line for 10 minutes on any instance (no data counts as breaching): the workers or the log path are down. Muted at night in dev."
+      Namespace: OecalcInstance
+      MetricName: WorkerAlive
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmNotifierFailed:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-notifier-failed-${EnvType}"
+      AlarmDescription: "An internal error could not be notified (ERROR_NOTIFIER_FAILED in the API log). Check the event bus and the outbound path. Muted at night in dev."
+      Namespace: OecalcInstance
+      MetricName: ErrorNotifierFailed
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmTableThrottle:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-table-throttle-${EnvType}"
+      AlarmDescription: "The history table throttled at least one request in 5 minutes (on-demand limits or a hot key)."
+      Metrics:
+        - Id: reads
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/DynamoDB
+              MetricName: ReadThrottleEvents
+              Dimensions:
+                - {Name: TableName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryTableName"}}
+            Period: 300
+            Stat: Sum
+        - Id: writes
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/DynamoDB
+              MetricName: WriteThrottleEvents
+              Dimensions:
+                - {Name: TableName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryTableName"}}
+            Period: 300
+            Stat: Sum
+        - Id: throttled
+          Label: Throttled table requests
+          Expression: FILL(reads, 0) + FILL(writes, 0)
+          ReturnData: true
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmAtMax:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-at-max-${EnvType}"
+      AlarmDescription: "The group has run at its maximum size for 15 minutes: the cost guard is reached. Check the load and decide whether to raise the maximum."
+      Namespace: AWS/AutoScaling
+      MetricName: GroupInServiceInstances
+      Dimensions:
+        - {Name: AutoScalingGroupName, Value: !Ref AutoScalingGroup}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: !Ref MaxSize
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmLogsSilent:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: AutoScalingGroup
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-logs-silent-${EnvType}"
+      AlarmDescription: "The API log group received no events for 10 minutes (no data counts as breaching): the agent, the outbound path or the API is down. Muted at night in dev."
+      Namespace: AWS/Logs
+      MetricName: IncomingLogEvents
+      Dimensions:
+        - {Name: LogGroupName, Value: !Ref ApiLogGroup}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmCreditsLow:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: AutoScalingGroup
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-credits-low-${EnvType}"
+      AlarmDescription: "The lowest CPU credit balance among the instances of this project and environment is below 20 for 15 minutes. Standard credit mode throttles the CPU at zero."
+      Metrics:
+        - Id: credits
+          Label: Lowest CPU credit balance
+          # Scoped by the instance tags the ASG propagates. Task 16.1: prove with one read-only get-metric-data in dev;
+          # fallback if tag filters are unsupported: account-wide query and description "any instance of the account".
+          Expression: !Sub 'SELECT MIN(CPUCreditBalance) FROM SCHEMA("AWS/EC2", InstanceId) WHERE tag."repo-name" = ''over-engineered-simple-calculator-instance-version'' AND tag."env-type" = ''${EnvType}'''
+          Period: 300
+          ReturnData: true
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: 20
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmNatPortAllocation:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsProd
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-nat-port-alloc-${EnvType}"
+      AlarmDescription: "The NAT gateway could not allocate a source port (ErrorPortAllocation above zero): too many concurrent connections to one destination."
+      Namespace: AWS/NATGateway
+      MetricName: ErrorPortAllocation
+      Dimensions:
+        - {Name: NatGatewayId, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-NatGatewayId"}}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmNatPacketsDrop:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsProd
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-nat-packets-drop-${EnvType}"
+      AlarmDescription: "The NAT gateway dropped packets in 2 of the last 3 periods of 5 minutes."
+      Namespace: AWS/NATGateway
+      MetricName: PacketsDropCount
+      Dimensions:
+        - {Name: NatGatewayId, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-NatGatewayId"}}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmNatSwitchErrors:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsDev
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-natswitch-errors-${EnvType}"
+      AlarmDescription: "The dev NAT switch function failed (also raised on purpose by the 08:15 check when it had to recover the gateway)."
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - {Name: FunctionName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-SwitchFunctionName"}}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  AlarmNatSwitchDlq:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsDev
+    Properties:
+      AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-natswitch-dlq-${EnvType}"
+      AlarmDescription: "A failed asynchronous invocation of the dev NAT switch function reached its dead-letter queue."
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - {Name: QueueName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-SwitchDlqName"}}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      OKActions:
+        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  # ---------------------------------------------------------------------------
+  # Dev night mute rule (DEV-06, design review 3.8): while the dev NAT gateway is off, 22:00 to 08:20, only the
+  # five alarms that depend on the outbound path stop notifying. unhealthy-hosts, healthy-below-min, elb-5xx and
+  # the switch alarms are never muted. Cron dialect and tag support are proven by the deployed spike P2 (16.2).
+  # ---------------------------------------------------------------------------
+  NightMuteRule:
+    Type: AWS::CloudWatch::AlarmMuteRule
+    Condition: IsDev
+    Properties:
+      Name: !Sub "almr-${RegionCode}-oecalc-instance-night-${EnvType}"
+      Description: Mutes the alarms that need the outbound path while the dev NAT gateway is off (22:00 to 08:20 America/Panama).
+      Rule:
+        Schedule:
+          Expression: cron(0 22 * * *)
+          Duration: PT10H20M
+          Timezone: America/Panama
+      MuteTargets:
+        AlarmNames:
+          - !Ref AlarmLogsSilent
+          - !Ref AlarmWorkerHeartbeat
+          - !Ref AlarmWorkerFailed
+          - !Ref AlarmNotifierFailed
+          - !Ref AlarmTarget5xx
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  # ---------------------------------------------------------------------------
+  # Default-bus rules (spike P6 proves the patterns): an unsuccessful launch or termination of this group, and a
+  # rollback of this stack. Both publish to the alerts topic, whose policy already names these rules (data stack).
+  # ---------------------------------------------------------------------------
+  LaunchFailedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "evr-${RegionCode}-oecalc-instance-launch-failed-${EnvType}"
+      Description: Unsuccessful launch or termination of an instance of this Auto Scaling group.
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.autoscaling
+        detail-type:
+          - EC2 Instance Launch Unsuccessful
+          - EC2 Instance Terminate Unsuccessful
+        detail:
+          AutoScalingGroupName:
+            - !Sub "asg-${RegionCode}-oecalc-instance-${EnvType}"
+      Targets:
+        - Id: alerts-topic
+          Arn: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+          # EVB-01: dead-letter queue of the data stack (its policy names this rule by built name).
+          DeadLetterConfig:
+            Arn: !Sub
+              - "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${DlqName}"
+              - DlqName: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-EventsDlqName"}
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 86400
+            MaximumRetryAttempts: 185
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  DeployFailedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "evr-${RegionCode}-oecalc-instance-deploy-failed-${EnvType}"
+      Description: Rollback of this stack (update rollback or creation rollback).
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.cloudformation
+        detail-type:
+          - CloudFormation Stack Status Change
+        resources:
+          - prefix: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AWS::StackName}/"
+        detail:
+          status-details:
+            status:
+              - prefix: UPDATE_ROLLBACK_
+              - prefix: ROLLBACK_
+      Targets:
+        - Id: alerts-topic
+          Arn: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+          # EVB-01: dead-letter queue of the data stack (its policy names this rule by built name).
+          DeadLetterConfig:
+            Arn: !Sub
+              - "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${DlqName}"
+              - DlqName: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-EventsDlqName"}
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 86400
+            MaximumRetryAttempts: 185
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+Outputs:
+  LoadBalancerDnsName:
+    Description: DNS name of the load balancer (also published as a parameter for shared-resources).
+    Value: !GetAtt LoadBalancer.DNSName
+  AutoScalingGroupName:
+    Description: Auto Scaling group name.
+    Value: !Ref AutoScalingGroup
+  TargetGroupArn:
+    Description: Target group ARN.
+    Value: !Ref TargetGroup
+  AlbLogsBucketName:
+    Description: Load balancer access logs bucket (to empty before a stack deletion).
+    Value: !Ref AlbLogsBucket
+  ServerLogsBucketName:
+    Description: Server access logs bucket (prod only; to empty before a stack deletion).
+    Condition: IsProd
+    Value: !Ref ServerLogsBucket

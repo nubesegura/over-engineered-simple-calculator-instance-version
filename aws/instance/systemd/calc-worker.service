@@ -1,0 +1,46 @@
+[Unit]
+Description=Calculator history worker
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=calc
+Group=calc
+# Written by the bootstrap: configuration only, no secret.
+EnvironmentFile=/etc/calc/calc.env
+ExecStart=/opt/calc/python/bin/python3 -m calculator_aws.entrypoints.worker
+Restart=on-failure
+RestartSec=5
+# Time to drain in-flight messages and complete the termination hook (the hook lasts 90 s).
+TimeoutStopSec=120
+KillSignal=SIGTERM
+StandardOutput=append:/var/log/calc/worker.log
+StandardError=append:/var/log/calc/worker.log
+UMask=0077
+
+# Hardening. The heartbeat file lives on tmpfs under /run/calc; the log files under /var/log/calc.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/run/calc /var/log/calc
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

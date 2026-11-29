@@ -1,0 +1,18 @@
+[
+  {
+    "ParameterKey": "EnvType",
+    "ParameterValue": "dev"
+  },
+  {
+    "ParameterKey": "RegionCode",
+    "ParameterValue": "useast2"
+  },
+  {
+    "ParameterKey": "KmsDeletionWindowDays",
+    "ParameterValue": "7"
+  },
+  {
+    "ParameterKey": "EventArchiveRetentionDays",
+    "ParameterValue": "14"
+  }
+]

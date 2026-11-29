@@ -1,0 +1,10 @@
+/var/log/calc/*.log {
+    daily
+    maxsize 50M
+    rotate 2
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}

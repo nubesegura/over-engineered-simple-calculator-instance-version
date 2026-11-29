@@ -1,0 +1,44 @@
+[project]
+name = "calculator-aws-src"
+version = "0.0.0"
+requires-python = ">=3.13"
+# Runtime dependencies are NOT declared here: the only source of truth is requirements.txt
+# (pinned with hashes). The natswitch function uses the boto3 of the Lambda runtime.
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "boto3==1.44.2",
+    "botocore==1.44.2",
+    "moto[autoscaling,dynamodb,ec2,events,sqs]==5.2.5",
+    "httpx==0.28.1",
+    "pyjwt==2.15.1",
+    "cryptography==50.0.2",
+    "ruff==0.17.5",
+    "mypy==2.4.1",
+    "import-linter==2.15",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "pytest-timeout==2.4.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["natswitch/tests", "tests"]
+# calculator_core is resolved from the repository, so no install step is needed in CI.
+pythonpath = [".", "natswitch", "../../core/calculator_core/src"]
+timeout = 120
+addopts = "--cov=natswitch --cov=calculator_aws --cov-report=term-missing:skip-covered --cov-fail-under=85"
+
+[tool.coverage.run]
+source = ["natswitch", "calculator_aws"]
+omit = ["natswitch/tests/*", "tests/*"]
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+mypy_path = "natswitch:.:../../core/calculator_core/src"
+files = ["natswitch/handler.py", "natswitch/tests", "calculator_aws", "tests", "../scripts/export_openapi.py"]
+
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*", "moto", "moto.*"]
+ignore_missing_imports = true

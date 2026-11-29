@@ -1,0 +1,888 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Network stack of the instance backend: IPv4-only VPC with two public and two private subnets,
+  internet gateway, route tables, S3 and DynamoDB gateway endpoints with policies, the outbound
+  path (prod: NAT gateway of the stack; dev: NAT gateway owned by the switch function and its
+  schedules, ADR 0007) and the prod VPC flow log. Environment- and region-agnostic; per-environment
+  values come from the parameter files.
+
+Parameters:
+  EnvType:
+    Type: String
+    Description: Environment type; it is the last segment of every name and the env-type tag.
+    AllowedValues: [dev, prod]
+  RegionCode:
+    Type: String
+    Description: Region of the stack without dashes (for example useast2); the region segment of every name.
+    AllowedPattern: "^[a-z]{2}[a-z]+[0-9]$"
+  VpcCidr:
+    Type: String
+    Description: IPv4 range of the VPC, a /24 registered in the IP plan (10.51.0.0/24 dev, 10.52.0.0/24 prod); split in four /26 subnets.
+    AllowedPattern: "^10\\.[0-9]{1,3}\\.[0-9]{1,3}\\.0/24$"
+    ConstraintDescription: Must be a /24 block that ends in .0/24.
+  ArtifactsBucketName:
+    Type: String
+    Description: SAM artifacts bucket of the accounts baseline (GitHub environment variable ARTIFACTS_BUCKET_NAME). Only the prefix of this repository and environment is readable through the S3 endpoint.
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+  AmazonLinuxRepositoryBucketName:
+    Type: String
+    Description: Regional bucket of the Amazon Linux 2023 package repositories, readable through the S3 endpoint. The value of each environment is confirmed by spike P5.
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+
+Conditions:
+  IsProd: !Equals [!Ref EnvType, prod]
+  IsDev: !Not [!Condition IsProd]
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # VPC, subnets, internet gateway and route tables. IPv4 only, no IPv6 anywhere.
+  # Zones: the first two of the region (a and b); the NAT gateway is in public zone a.
+  # ---------------------------------------------------------------------------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      InstanceTenancy: default
+      Tags:
+        - Key: Name
+          Value: !Sub "vpc-${RegionCode}-oecalc-instance-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 4, 6]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "snet-${RegionCode}-oecalc-instance-public-a-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 4, 6]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "snet-${RegionCode}-oecalc-instance-public-b-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Select [2, !Cidr [!Ref VpcCidr, 4, 6]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "snet-${RegionCode}-oecalc-instance-private-a-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Select [3, !Cidr [!Ref VpcCidr, 4, 6]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "snet-${RegionCode}-oecalc-instance-private-b-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "igw-${RegionCode}-oecalc-instance-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "rtb-${RegionCode}-oecalc-instance-public-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  # One private route table for both private subnets. Its 0.0.0.0/0 route is a stack resource
+  # in prod (NatDefaultRoute) and is created and deleted by the switch function in dev.
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "rtb-${RegionCode}-oecalc-instance-private-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # ---------------------------------------------------------------------------
+  # Gateway endpoints (free). Attached to the private route table only; the policies
+  # limit what the instances can reach through them (S3 bundle and package repositories,
+  # DynamoDB history table).
+  # ---------------------------------------------------------------------------
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      RouteTableIds:
+        - !Ref PrivateRouteTable
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AmazonLinuxRepositories
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${AmazonLinuxRepositoryBucketName}/*"
+          - Sid: ApplicationBundleOfThisEnvironment
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${ArtifactsBucketName}/over-engineered-simple-calculator-instance-version/${EnvType}/*"
+            Condition:
+              StringEquals:
+                "aws:PrincipalAccount": !Ref "AWS::AccountId"
+      Tags:
+        - Key: Name
+          Value: !Sub "vpce-${RegionCode}-oecalc-instance-s3-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  DynamoDbEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.dynamodb"
+      RouteTableIds:
+        - !Ref PrivateRouteTable
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: HistoryTableOfThisEnvironment
+            Effect: Allow
+            Principal: "*"
+            Action:
+              - dynamodb:PutItem
+              - dynamodb:GetItem
+              - dynamodb:Query
+            # Table name built (the data stack is deployed after this one and never imported here).
+            Resource:
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/tb-${RegionCode}-oecalc-instance-history-${EnvType}"
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/tb-${RegionCode}-oecalc-instance-history-${EnvType}/index/*"
+            Condition:
+              StringEquals:
+                "aws:PrincipalAccount": !Ref "AWS::AccountId"
+      Tags:
+        - Key: Name
+          Value: !Sub "vpce-${RegionCode}-oecalc-instance-dynamodb-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  # ---------------------------------------------------------------------------
+  # Outbound path. The Elastic IP is a stack resource in both environments (in dev it
+  # stays allocated while the gateway is off). Prod: gateway and route in the stack, always
+  # on, one gateway only in zone a (DEV-07).
+  # ---------------------------------------------------------------------------
+  NatEip:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "eip-${RegionCode}-oecalc-instance-nat-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Condition: IsProd
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      ConnectivityType: public
+      SubnetId: !Ref PublicSubnetA
+      AllocationId: !GetAtt NatEip.AllocationId
+      Tags:
+        - Key: Name
+          Value: !Sub "nat-${RegionCode}-oecalc-instance-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  NatDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: IsProd
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  # ---------------------------------------------------------------------------
+  # Prod VPC flow log (VPC-01) to CloudWatch Logs, 90 days.
+  # ---------------------------------------------------------------------------
+  FlowLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IsProd
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: The customer managed key belongs to the data stack, which is deployed after this stack and deleted before it, so this stack cannot import it. Accepted deviation DEV-12 (default encryption on this prod log group, requirement 10.6).
+    Properties:
+      LogGroupName: !Sub "lg-${RegionCode}-oecalc-instance-flowlogs-${EnvType}"
+      RetentionInDays: 90
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  FlowLogRole:
+    Type: AWS::IAM::Role
+    Condition: IsProd
+    Properties:
+      RoleName: !Sub "iamr-${RegionCode}-oecalc-instance-flowlogs-${EnvType}"
+      Description: Lets VPC flow logs write to the flow log group of this stack.
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/iamp-${RegionCode}-baseline-boundary-${EnvType}"
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: vpc-flow-logs.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+              ArnLike:
+                "aws:SourceArn": !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc-flow-log/*"
+      Policies:
+        - PolicyName: !Sub "iamp-${RegionCode}-oecalc-instance-write-flow-logs-${EnvType}"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteToTheFlowLogGroup
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource:
+                  - !GetAtt FlowLogGroup.Arn
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  FlowLog:
+    Type: AWS::EC2::FlowLog
+    Condition: IsProd
+    Properties:
+      ResourceId: !Ref Vpc
+      ResourceType: VPC
+      TrafficType: ALL
+      LogDestinationType: cloud-watch-logs
+      LogGroupName: !Ref FlowLogGroup
+      DeliverLogsPermissionArn: !GetAtt FlowLogRole.Arn
+      MaxAggregationInterval: 600
+      Tags:
+        - Key: Name
+          Value: !Sub "flog-${RegionCode}-oecalc-instance-${EnvType}"
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  # ---------------------------------------------------------------------------
+  # Dev NAT switch (ADR 0007): the function creates and deletes the NAT gateway and the
+  # 0.0.0.0/0 route of the private route table; three schedules run it; the custom resource
+  # runs "on" at create and "off" at delete. Dev only.
+  # ---------------------------------------------------------------------------
+  SwitchLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IsDev
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: Accepted deviation DEV-10 - dev log groups keep the default encryption.
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/fnc-${RegionCode}-oecalc-instance-natswitch-${EnvType}"
+      RetentionInDays: 14
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  SwitchDlq:
+    Type: AWS::SQS::Queue
+    Condition: IsDev
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_27
+            comment: Encrypted with SSE-SQS (SqsManagedSseEnabled), as the design says; the check only recognises a customer managed key.
+    Properties:
+      QueueName: !Sub "sqs-${RegionCode}-oecalc-instance-natswitch-dlq-${EnvType}"
+      MessageRetentionPeriod: 1209600
+      ReceiveMessageWaitTimeSeconds: 20
+      SqsManagedSseEnabled: true
+      RedriveAllowPolicy:
+        redrivePermission: denyAll
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  SwitchDlqPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Condition: IsDev
+    Properties:
+      Queues:
+        - !Ref SwitchDlq
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyWithoutTls
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:ChangeMessageVisibility
+              - sqs:GetQueueAttributes
+              - sqs:PurgeQueue
+            Resource: !GetAtt SwitchDlq.Arn
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  SwitchRole:
+    Type: AWS::IAM::Role
+    Condition: IsDev
+    Properties:
+      RoleName: !Sub "iamr-${RegionCode}-oecalc-instance-natswitch-${EnvType}"
+      Description: Lets the NAT switch function manage the dev NAT gateway and the default route of the private route table.
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/iamp-${RegionCode}-baseline-boundary-${EnvType}"
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+      Policies:
+        - PolicyName: !Sub "iamp-${RegionCode}-oecalc-instance-nat-switch-${EnvType}"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: CreateTheTaggedNatGateway
+                Effect: Allow
+                Action: ec2:CreateNatGateway
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${PublicSubnetA}"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/${NatEip.AllocationId}"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:natgateway/*"
+                Condition:
+                  StringEquals:
+                    "aws:RequestTag/Name": !Sub "nat-${RegionCode}-oecalc-instance-${EnvType}"
+                    "aws:RequestTag/repo-name": over-engineered-simple-calculator-instance-version
+                    "aws:RequestTag/project-name": over-engineered-calculator
+                    "aws:RequestTag/env-type": !Ref EnvType
+              - Sid: TagOnlyAtCreation
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:natgateway/*"
+                Condition:
+                  StringEquals:
+                    "ec2:CreateAction": CreateNatGateway
+              - Sid: DeleteOnlyTheGatewayOfThisProject
+                Effect: Allow
+                Action: ec2:DeleteNatGateway
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:natgateway/*"
+                Condition:
+                  StringEquals:
+                    "aws:ResourceTag/Name": !Sub "nat-${RegionCode}-oecalc-instance-${EnvType}"
+                    "aws:ResourceTag/repo-name": over-engineered-simple-calculator-instance-version
+                    "aws:ResourceTag/project-name": over-engineered-calculator
+                    "aws:ResourceTag/env-type": !Ref EnvType
+              - Sid: DefaultRouteOfThePrivateRouteTableOnly
+                Effect: Allow
+                Action:
+                  - ec2:CreateRoute
+                  - ec2:ReplaceRoute
+                  - ec2:DeleteRoute
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/${PrivateRouteTable}"
+              - Sid: DescribeWithoutResourceLevelSupport
+                Effect: Allow
+                Action:
+                  - ec2:DescribeNatGateways
+                  - ec2:DescribeRouteTables
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeAddresses
+                Resource: "*"
+              - Sid: ReadTheStackStatusOfThisProject
+                Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/stk-${RegionCode}-oecalc-instance-network-${EnvType}/*"
+                  - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/stk-${RegionCode}-oecalc-instance-app-${EnvType}/*"
+              - Sid: DeadLetterQueue
+                Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt SwitchDlq.Arn
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt SwitchLogGroup.Arn
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  SwitchFunction:
+    Type: AWS::Serverless::Function
+    Condition: IsDev
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_117
+            comment: Outside the VPC by design (ADR 0007) - the function calls EC2 and CloudFormation APIs and must work while the NAT gateway it manages is off.
+          - id: CKV_AWS_115
+            comment: No reserved concurrency (owner preference); every action is idempotent so duplicate or concurrent runs converge (ADR 0007).
+          - id: CKV_AWS_173
+            comment: The variables hold names and identifiers only, never secrets (team decision); default encryption is enough.
+          - id: CKV_AWS_272
+            comment: Code signing is not part of the baseline; the code comes from this repository through the pipeline.
+    Properties:
+      FunctionName: !Sub "fnc-${RegionCode}-oecalc-instance-natswitch-${EnvType}"
+      Description: Creates or deletes the dev NAT gateway and its default route; also the handler of the network stack custom resource.
+      CodeUri: ../../src/natswitch
+      Handler: handler.handler
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      MemorySize: 128
+      Timeout: 840
+      Role: !GetAtt SwitchRole.Arn
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref SwitchLogGroup
+      DeadLetterQueue:
+        Type: SQS
+        TargetArn: !GetAtt SwitchDlq.Arn
+      # Scheduler already retries twice; one more Lambda attempt, and no run later than one hour after its schedule.
+      EventInvokeConfig:
+        MaximumRetryAttempts: 1
+        MaximumEventAgeInSeconds: 3600
+      Environment:
+        Variables:
+          PUBLIC_SUBNET_ID: !Ref PublicSubnetA
+          EIP_ALLOCATION_ID: !GetAtt NatEip.AllocationId
+          PRIVATE_ROUTE_TABLE_ID: !Ref PrivateRouteTable
+          NETWORK_STACK_NAME: !Ref "AWS::StackName"
+          APP_STACK_NAME: !Sub "stk-${RegionCode}-oecalc-instance-app-${EnvType}"
+          NAT_GATEWAY_NAME: !Sub "nat-${RegionCode}-oecalc-instance-${EnvType}"
+          TAG_TEAM_OWNER: nube-segura
+          TAG_PROJECT_NAME: over-engineered-calculator
+          TAG_APP_NAME: calc-api
+          TAG_REPO_NAME: over-engineered-simple-calculator-instance-version
+          TAG_ENV_TYPE: !Ref EnvType
+      Tags:
+        team-owner: nube-segura
+        project-name: over-engineered-calculator
+        app-name: calc-api
+        repo-name: over-engineered-simple-calculator-instance-version
+        env-type: !Ref EnvType
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Condition: IsDev
+    Properties:
+      RoleName: !Sub "iamr-${RegionCode}-oecalc-instance-natsched-${EnvType}"
+      Description: Lets EventBridge Scheduler invoke the NAT switch function and write to its dead-letter queue.
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/iamp-${RegionCode}-baseline-boundary-${EnvType}"
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+      Policies:
+        - PolicyName: !Sub "iamp-${RegionCode}-oecalc-instance-invoke-nat-switch-${EnvType}"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: InvokeTheSwitch
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt SwitchFunction.Arn
+              - Sid: DeadLetterQueue
+                Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt SwitchDlq.Arn
+      Tags:
+        - Key: team-owner
+          Value: nube-segura
+        - Key: project-name
+          Value: over-engineered-calculator
+        - Key: app-name
+          Value: calc-api
+        - Key: repo-name
+          Value: over-engineered-simple-calculator-instance-version
+        - Key: env-type
+          Value: !Ref EnvType
+
+  # Create = on (first deployment at any hour), delete = off and wait, update = no-op.
+  # Created after everything it needs and deleted before all of it (ADR 0007, delete order).
+  NatSwitchCustomResource:
+    Type: Custom::NatSwitch
+    Condition: IsDev
+    DependsOn:
+      - PublicSubnetA
+      - PublicSubnetB
+      - NatEip
+      - PrivateRouteTable
+      - InternetGatewayAttachment
+      - S3Endpoint
+      - DynamoDbEndpoint
+    Properties:
+      ServiceToken: !GetAtt SwitchFunction.Arn
+      ServiceTimeout: 900
+
+  # The schedules are deleted first: they depend on the custom resource.
+  NatOnSchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: IsDev
+    DependsOn: NatSwitchCustomResource
+    Properties:
+      Name: !Sub "evs-${RegionCode}-oecalc-instance-nat-on-${EnvType}"
+      Description: Dev NAT gateway on at 08:00.
+      State: ENABLED
+      ScheduleExpression: cron(0 8 * * ? *)
+      ScheduleExpressionTimezone: America/Panama
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !GetAtt SwitchFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"action": "on"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 2
+        DeadLetterConfig:
+          Arn: !GetAtt SwitchDlq.Arn
+
+  NatCheckSchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: IsDev
+    DependsOn: NatSwitchCustomResource
+    Properties:
+      Name: !Sub "evs-${RegionCode}-oecalc-instance-nat-check-${EnvType}"
+      Description: Dev NAT gateway check at 08:15; recovers a missed or failed 08:00 run and fails so the alarm mails.
+      State: ENABLED
+      ScheduleExpression: cron(15 8 * * ? *)
+      ScheduleExpressionTimezone: America/Panama
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !GetAtt SwitchFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"action": "check"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 2
+        DeadLetterConfig:
+          Arn: !GetAtt SwitchDlq.Arn
+
+  NatOffSchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: IsDev
+    DependsOn: NatSwitchCustomResource
+    Properties:
+      Name: !Sub "evs-${RegionCode}-oecalc-instance-nat-off-${EnvType}"
+      Description: Dev NAT gateway off at 22:00.
+      State: ENABLED
+      ScheduleExpression: cron(0 22 * * ? *)
+      ScheduleExpressionTimezone: America/Panama
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !GetAtt SwitchFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"action": "off"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 2
+        DeadLetterConfig:
+          Arn: !GetAtt SwitchDlq.Arn
+
+Outputs:
+  VpcId:
+    Description: VPC of the instance backend.
+    Value: !Ref Vpc
+    Export:
+      Name: !Sub "${AWS::StackName}-VpcId"
+  PublicSubnetAId:
+    Description: Public subnet in zone a (load balancer node and, in prod, the NAT gateway).
+    Value: !Ref PublicSubnetA
+    Export:
+      Name: !Sub "${AWS::StackName}-PublicSubnetAId"
+  PublicSubnetBId:
+    Description: Public subnet in zone b (load balancer node).
+    Value: !Ref PublicSubnetB
+    Export:
+      Name: !Sub "${AWS::StackName}-PublicSubnetBId"
+  PrivateSubnetAId:
+    Description: Private subnet in zone a (instances).
+    Value: !Ref PrivateSubnetA
+    Export:
+      Name: !Sub "${AWS::StackName}-PrivateSubnetAId"
+  PrivateSubnetBId:
+    Description: Private subnet in zone b (instances).
+    Value: !Ref PrivateSubnetB
+    Export:
+      Name: !Sub "${AWS::StackName}-PrivateSubnetBId"
+  PrivateRouteTableId:
+    Description: Private route table (both private subnets).
+    Value: !Ref PrivateRouteTable
+    Export:
+      Name: !Sub "${AWS::StackName}-PrivateRouteTableId"
+  S3EndpointId:
+    Description: S3 gateway endpoint (aws:SourceVpce of the instance role).
+    Value: !Ref S3Endpoint
+    Export:
+      Name: !Sub "${AWS::StackName}-S3EndpointId"
+  DynamoDbEndpointId:
+    Description: DynamoDB gateway endpoint (aws:SourceVpce of the instance role).
+    Value: !Ref DynamoDbEndpoint
+    Export:
+      Name: !Sub "${AWS::StackName}-DynamoDbEndpointId"
+  NatEipAllocationId:
+    Description: Elastic IP allocation of the NAT gateway.
+    Value: !GetAtt NatEip.AllocationId
+    Export:
+      Name: !Sub "${AWS::StackName}-NatEipAllocationId"
+  NatGatewayId:
+    Description: NAT gateway of the stack (prod only; the dev gateway belongs to the switch function).
+    Condition: IsProd
+    Value: !Ref NatGateway
+    Export:
+      Name: !Sub "${AWS::StackName}-NatGatewayId"
+  SwitchFunctionName:
+    Description: NAT switch function (dev only; alarm dimension and deploy workflow invoke).
+    Condition: IsDev
+    Value: !Ref SwitchFunction
+    Export:
+      Name: !Sub "${AWS::StackName}-SwitchFunctionName"
+  SwitchDlqName:
+    Description: NAT switch dead-letter queue name (dev only; alarm dimension).
+    Condition: IsDev
+    Value: !GetAtt SwitchDlq.QueueName
+    Export:
+      Name: !Sub "${AWS::StackName}-SwitchDlqName"

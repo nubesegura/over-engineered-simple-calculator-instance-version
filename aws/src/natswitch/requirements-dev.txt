@@ -1,0 +1,9 @@
+# Development and test tools only. The function itself uses boto3 from the Lambda runtime.
+boto3==1.44.2
+botocore==1.44.2
+moto[ec2]==5.2.5
+ruff==0.17.5
+mypy==2.4.1
+pytest==9.2.0
+pytest-cov==7.1.0
+pytest-timeout==2.4.0

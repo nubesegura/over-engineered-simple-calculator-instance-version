@@ -1,0 +1,44 @@
+[Unit]
+Description=Calculator API (HTTPS on port 8443)
+After=network-online.target
+Wants=network-online.target
+# Never give up: a start-up check that fails keeps failing, so the target never becomes healthy (criterion 4.5).
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=calc
+Group=calc
+# Written by the bootstrap: configuration only, no secret (the key is a file path on tmpfs).
+EnvironmentFile=/etc/calc/calc.env
+ExecStart=/opt/calc/python/bin/python3 -m calculator_aws.entrypoints.api
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/var/log/calc/api.log
+StandardError=append:/var/log/calc/api.log
+UMask=0077
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/var/log/calc
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

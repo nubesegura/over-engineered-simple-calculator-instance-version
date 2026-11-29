@@ -1,0 +1,38 @@
+[
+  {
+    "ParameterKey": "EnvType",
+    "ParameterValue": "prod"
+  },
+  {
+    "ParameterKey": "RegionCode",
+    "ParameterValue": "useast2"
+  },
+  {
+    "ParameterKey": "InstanceType",
+    "ParameterValue": "t4g.small"
+  },
+  {
+    "ParameterKey": "MinSize",
+    "ParameterValue": "2"
+  },
+  {
+    "ParameterKey": "MaxSize",
+    "ParameterValue": "4"
+  },
+  {
+    "ParameterKey": "CpuTargetPercent",
+    "ParameterValue": "20"
+  },
+  {
+    "ParameterKey": "LogRetentionDays",
+    "ParameterValue": "90"
+  },
+  {
+    "ParameterKey": "AlbLogRetentionDays",
+    "ParameterValue": "90"
+  },
+  {
+    "ParameterKey": "WebAclArn",
+    "ParameterValue": ""
+  }
+]

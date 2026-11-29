@@ -1,0 +1,46 @@
+[importlinter]
+root_packages =
+    calculator_aws
+include_external_packages = True
+
+[importlinter:contract:adapters-below-entry-points]
+name = Adapters never import entry points, the worker or the composition root
+type = forbidden
+source_modules =
+    calculator_aws.adapters
+forbidden_modules =
+    calculator_aws.entrypoints
+    calculator_aws.worker
+    calculator_aws.config
+
+[importlinter:contract:tracing-only-in-config-and-entry-points]
+name = Only config and entry points import OpenTelemetry
+type = forbidden
+source_modules =
+    calculator_aws.adapters
+    calculator_aws.worker
+forbidden_modules =
+    opentelemetry
+allow_indirect_imports = True
+
+[importlinter:contract:token-libraries-only-in-the-verifier]
+name = Only the Cognito token verifier imports the token libraries
+type = forbidden
+source_modules =
+    calculator_aws.adapters.outbound.clients
+    calculator_aws.adapters.outbound.dynamodb_repository
+    calculator_aws.adapters.outbound.eventbridge
+    calculator_aws.adapters.outbound.file_liveness
+    calculator_aws.adapters.outbound.sqs_queue
+    calculator_aws.adapters.outbound.autoscaling_lifecycle
+    calculator_aws.adapters.outbound.instance_metadata
+    calculator_aws.worker
+    calculator_aws.config
+    calculator_aws.entrypoints
+forbidden_modules =
+    jwt
+    cryptography
+# The composition root wires the verifier: that single edge is the only way the token
+# libraries are reached from config and the entry points.
+ignore_imports =
+    calculator_aws.config.aws_root -> calculator_aws.adapters.outbound.cognito_token_verifier

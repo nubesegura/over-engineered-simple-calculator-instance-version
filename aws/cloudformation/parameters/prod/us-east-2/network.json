@@ -1,0 +1,18 @@
+[
+  {
+    "ParameterKey": "EnvType",
+    "ParameterValue": "prod"
+  },
+  {
+    "ParameterKey": "RegionCode",
+    "ParameterValue": "useast2"
+  },
+  {
+    "ParameterKey": "VpcCidr",
+    "ParameterValue": "10.52.0.0/24"
+  },
+  {
+    "ParameterKey": "AmazonLinuxRepositoryBucketName",
+    "ParameterValue": "al2023-repos-us-east-2-de612dc2"
+  }
+]

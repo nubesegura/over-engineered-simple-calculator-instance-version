@@ -1,0 +1,148 @@
+name: CI
+
+# Top-level quality gate: repository governance plus the cloud CI pipeline.
+# Runs on pull requests to develop and main and is called by the deploy workflows as a gate.
+# Rules (S-01, S-02): no environment and no secrets in any CI job, read-only token, triggers
+# limited to pull_request and workflow_call.
+on:
+  pull_request:
+    branches:
+      - develop
+      - main
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  governance:
+    name: Repository governance and data leak checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tag value is a literal in the IaC, so it must equal the repository name.
+      - name: The repo-name tag value equals the repository name
+        shell: bash
+        run: |
+          set -eu
+          expected="${GITHUB_REPOSITORY#*/}"
+          python3 - "$expected" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          expected = sys.argv[1]
+          files = subprocess.run(
+              ["git", "ls-files", "-z", "--", "aws"],
+              check=True, capture_output=True, text=True,
+          ).stdout.split("\0")
+          value = r"""["']?([^\s"',}]+)"""
+          patterns = [
+              re.compile(r"""repo-name["']?\s*[:=]\s*""" + value),
+              re.compile(r"""Key:\s*["']?repo-name["']?\s*\n\s*Value:\s*""" + value),
+              re.compile(r""""Key"\s*:\s*"repo-name"\s*,\s*"Value"\s*:\s*""" + value),
+          ]
+          failed = False
+          checked = 0
+          for name in filter(None, files):
+              try:
+                  with open(name, encoding="utf-8") as handle:
+                      text = handle.read()
+              except (UnicodeDecodeError, OSError):
+                  continue
+              for pattern in patterns:
+                  for match in pattern.finditer(text):
+                      found = match.group(1)
+                      if found.startswith(("!", "$", "{")):
+                          continue  # a reference, resolved at deploy time
+                      checked += 1
+                      if found != expected:
+                          line = text.count("\n", 0, match.start()) + 1
+                          print(f"::error file={name},line={line}::repo-name does not equal the repository name")
+                          failed = True
+          if failed:
+              sys.exit(1)
+          print(f"repo-name literals checked: {checked}")
+          PY
+
+      - name: No stop-gap debug tracing in workflows or scripts
+        shell: bash
+        run: |
+          set -eu
+          # Shell tracing (xtrace) prints expanded values to the log; it is forbidden everywhere.
+          pattern='(^|[[:space:];&|(])set[[:space:]]+-[A-Za-z]*x|set[[:space:]]+-o[[:space:]]+xtrace|(^|[[:space:];&|(])(ba)?sh[[:space:]]+-[A-Za-z]*x[[:space:]]'
+          files=$(git ls-files -z -- '.github' '*.sh' 'scripts' 'aws/scripts' 'aws/instance' | tr '\0' '\n' | sort -u)
+          failed=0
+          for f in $files; do
+            [ -f "$f" ] || continue
+            if grep -nIE "$pattern" "$f" | cut -d: -f1 | while read -r n; do echo "::error file=$f,line=$n::shell tracing is not allowed"; done | grep -q .; then
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then exit 1; fi
+          echo "No shell tracing found."
+
+      # Reports file and line only, never the matched text, so the log cannot leak the value.
+      - name: No account id, full ARN or email address in versioned files
+        shell: bash
+        run: |
+          set -eu
+          failed=0
+          scan() {
+            label="$1"
+            regex="$2"
+            hits=$(git ls-files -z | xargs -0 grep -nIP --no-messages -- "$regex" | cut -d: -f1,2 || true)
+            if [ -n "$hits" ]; then
+              echo "$hits" | while IFS=: read -r f n; do echo "::error file=$f,line=$n::$label pattern found"; done
+              failed=1
+            fi
+          }
+          # Allowed placeholders: the account id used in AWS documentation, the tail of a UUID, and
+          # reserved example domains (RFC 2606: example.*, .invalid, .test).
+          scan "account id" '(?<![0-9A-Za-z])(?<!-[0-9a-f]{4}-)(?!123456789012(?![0-9A-Za-z]))[0-9]{12}(?![0-9A-Za-z])'
+          scan "full ARN" 'arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:(?!123456789012:)[0-9]{12}:'
+          scan "email address" '(?i)[a-z0-9._%+-]+@(?!example\.(com|org|net)\b)(?![a-z0-9.-]*\.(invalid|test|example)\b)[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}'
+          if [ "$failed" -ne 0 ]; then exit 1; fi
+          echo "No account id, ARN or email pattern found."
+
+      - name: Local working folders are not tracked
+        shell: bash
+        run: |
+          set -eu
+          tracked=$( { git ls-files -- specs '*-related-docs/*'; git ls-files -ci --exclude-standard; } | sort -u)
+          if [ -n "$tracked" ]; then
+            echo "$tracked" | while read -r f; do echo "::error file=$f::local working folder is tracked"; done
+            exit 1
+          fi
+          echo "No local working folder or ignored file is tracked."
+
+      - name: Every action is pinned by commit SHA and CI files keep the safe triggers
+        shell: bash
+        run: |
+          set -eu
+          failed=0
+          # Remote actions must use a 40-character commit SHA (local ./ actions are exempt).
+          unpinned=$(grep -nE '^[[:space:]-]*uses:' .github/workflows/*.yml .github/actions/*/action.yml 2>/dev/null \
+            | grep -vE 'uses:[[:space:]]*\./' | grep -vE '@[0-9a-f]{40}([[:space:]]|$)' || true)
+          if [ -n "$unpinned" ]; then
+            echo "$unpinned" | cut -d: -f1,2 | while IFS=: read -r f n; do echo "::error file=$f,line=$n::action is not pinned by a 40-character SHA"; done
+            failed=1
+          fi
+          # CI workflows: no environment, no secrets, no risky triggers.
+          risky=$(grep -nE '^[[:space:]]*(environment|secrets)[[:space:]]*:|[$][{][{][[:space:]]*secrets[.]|pull_request_targe[t]|workflow_ru[n][[:space:]]*:|id-toke[n]' \
+            .github/workflows/ci.yml .github/workflows/aws-ci.yml || true)
+          if [ -n "$risky" ]; then
+            echo "$risky" | cut -d: -f1,2 | while IFS=: read -r f n; do echo "::error file=$f,line=$n::not allowed in a CI workflow"; done
+            failed=1
+          fi
+          if [ "$failed" -ne 0 ]; then exit 1; fi
+          echo "Action pins and CI workflow rules verified."
+
+  aws-ci:
+    name: AWS quality gate
+    uses: ./.github/workflows/aws-ci.yml

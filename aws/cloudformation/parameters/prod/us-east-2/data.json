@@ -1,0 +1,18 @@
+[
+  {
+    "ParameterKey": "EnvType",
+    "ParameterValue": "prod"
+  },
+  {
+    "ParameterKey": "RegionCode",
+    "ParameterValue": "useast2"
+  },
+  {
+    "ParameterKey": "KmsDeletionWindowDays",
+    "ParameterValue": "30"
+  },
+  {
+    "ParameterKey": "EventArchiveRetentionDays",
+    "ParameterValue": "30"
+  }
+]
