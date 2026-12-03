@@ -1,8 +1,9 @@
 # Workflow pipeline page generator
 
 Sources of `docs/workflows-flow-animation.html`, the offline page that shows every GitHub Actions workflow of this
-repository as release pipelines (jobs, steps and every scenario the YAML supports: pull requests, pushes, calls,
-governance and Python gate failures, and the custom rules scan with its pass, block and error cases).
+repository as release pipelines (jobs, steps and every scenario the YAML supports: pull requests, a pull request run
+canceled by a newer commit, pushes, calls, governance, Python gate and docs failures, and the custom rules scan with its
+pass, block and error cases).
 
 | File | What it holds |
 |---|---|
@@ -25,6 +26,16 @@ exist, when a YAML step is not covered by any task, when a scenario is inconsist
 
 `--check` builds the page in memory and compares it byte for byte with `docs/workflows-flow-animation.html`. It
 writes nothing; exit 0 means the committed page is exactly what the sources give.
+
+The `docs` job of `.github/workflows/ci.yml` runs this check, and the `--check` of the two draw.io builders
+(`scripts/diagrams/architect_layers.py`, `architect_components.py`), through `pytest scripts/tests`, after
+`ruff check scripts` and `ruff format --check scripts`. Local run with the same pinned tools:
+
+```bash
+python -m pip install -r scripts/requirements-dev.txt
+ruff check scripts && ruff format --check scripts
+pytest scripts/tests
+```
 
 ## When a workflow changes
 

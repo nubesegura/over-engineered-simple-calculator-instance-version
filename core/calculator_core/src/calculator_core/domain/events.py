@@ -58,7 +58,7 @@ class InternalErrorOccurred:
     @classmethod
     def from_exception(
         cls, *, service: str, environment: str, error: Exception, correlation_id: str | None
-    ) -> "InternalErrorOccurred":
+    ) -> InternalErrorOccurred:
         """Build the notification from the exception class only.
 
         The exception text, which may echo operands, headers or tokens, is never copied.

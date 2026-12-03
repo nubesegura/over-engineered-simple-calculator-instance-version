@@ -109,7 +109,7 @@ class CognitoTokenVerifier:
     def _key_id(token: str) -> str:
         try:
             header = jwt.get_unverified_header(token)
-        except (jwt.PyJWTError, TypeError):
+        except jwt.PyJWTError, TypeError:
             raise AuthenticationError(_REJECTED) from None
         key_id = header.get("kid")
         if header.get("alg") != ALGORITHM or not isinstance(key_id, str):
@@ -142,5 +142,5 @@ class CognitoTokenVerifier:
         """Fetch the key set without holding the lock; a failed fetch yields no keys."""
         try:
             return _parse_keys(self._fetch_key_set(self._key_set_url))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return {}

@@ -1,0 +1,5 @@
+# Tools of the docs job (.github/workflows/ci.yml): diagram builders, their tests and lint.
+# Pinned with ==; pytest and ruff use the same versions as aws/src (pyproject.toml, dev extra).
+pytest==9.2.0
+ruff==0.17.5
+PyYAML==6.0.4

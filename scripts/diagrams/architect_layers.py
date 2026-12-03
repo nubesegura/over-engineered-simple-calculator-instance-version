@@ -2,10 +2,14 @@
 
 Run from anywhere:
     python scripts/diagrams/architect_layers.py [<html-output-dir>]
+    python scripts/diagrams/architect_layers.py --check   exit 1 when the committed file is stale
 Writes docs/architect_layers.drawio and architect_layers.html (viewer page used to export
 docs/architect_layers.png with headless Chrome; default folder: scripts/diagrams/).
+--check builds the diagram in memory and compares it byte for byte with docs/architect_layers.drawio;
+it writes nothing and needs no browser.
 """
 
+import argparse
 import sys
 from html import escape
 from pathlib import Path
@@ -15,7 +19,19 @@ from drawio_lib import Diagram, viewer_html  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "docs" / "architect_layers.drawio"
-HTML_DIR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent
+PARSER = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+PARSER.add_argument(
+    "html_dir",
+    nargs="?",
+    type=Path,
+    default=Path(__file__).resolve().parent,
+    help="folder of the viewer page architect_layers.html (default: scripts/diagrams/)",
+)
+PARSER.add_argument(
+    "--check", action="store_true", help="compare with the committed file, write nothing"
+)
+ARGS = PARSER.parse_args()
+HTML_DIR = ARGS.html_dir
 
 LANE_X, STRIP = 20, 60
 COL0, COLW, BOXW = 110, 250, 210
@@ -59,11 +75,18 @@ for k, (name, fill) in enumerate(TIERS):
         f'<mxGeometry x="{LANE_X}" y="{LT(k)}" width="{LANE_W}" height="{LANE_H}" as="geometry"/></mxCell>'
     )
 
-d.text("title", 20, 18, 2100, 70,
-       "<b>Over-engineered calculator, instance backend - layers (us-east-2, dev and prod)</b> - as built in the repository, not deployed; PLANNED = not in the repository.<br>"
-       "Request path from the browser to the history table, and the platform around it. "
-       "Solid arrow: request or data path. Dashed arrow: identity, DNS, event or association. Dashed box: other repository "
-       "or prod only.", fs=16)
+d.text(
+    "title",
+    20,
+    18,
+    2100,
+    70,
+    "<b>Over-engineered calculator, instance backend - layers (us-east-2, dev and prod)</b> - as built in the repository, not deployed; PLANNED = not in the repository.<br>"
+    "Request path from the browser to the history table, and the platform around it. "
+    "Solid arrow: request or data path. Dashed arrow: identity, DNS, event or association. Dashed box: other repository "
+    "or prod only.",
+    fs=16,
+)
 
 STYLES = {
     "plain": ("#ffffff", "#666666", False),
@@ -80,8 +103,23 @@ STYLES = {
 def box(cid, col, lane, kind, title, sub=""):
     fill, stroke, dashed = STYLES[kind]
     label = f"<b>{title}</b>" + (f"<br>{sub}" if sub else "")
-    d.box(cid, X(col), BY(lane), BOXW, BOX_H, label, fill=fill, stroke=stroke, dashed=dashed, sw=1,
-          valign="middle", align="center", fs=12, bold=False, arc=12)
+    d.box(
+        cid,
+        X(col),
+        BY(lane),
+        BOXW,
+        BOX_H,
+        label,
+        fill=fill,
+        stroke=stroke,
+        dashed=dashed,
+        sw=1,
+        valign="middle",
+        align="center",
+        fs=12,
+        bold=False,
+        arc=12,
+    )
 
 
 box("owner", 0, 0, "plain", "Owner / operator", "support email, Session Manager")
@@ -119,47 +157,81 @@ d.edge("evb", "sqs", (1, 0.5), (0, 0.5), num=6, dashed=True)
 d.edge("sqs", "worker", (1, 0.5), (0, 0.5), num=7)
 d.edge("sqs", "dlq", V, N, num=8, dashed=True)
 d.edge("worker", "ddb", V, N, num=9)
-d.edge("api", "ddb", (1, 0.75), (1, 0.3), [(X(5) + 40, yA + 67), (X(5) + 40, BY(4) + 27)], num=10, lp=-0.5)
+d.edge(
+    "api",
+    "ddb",
+    (1, 0.75),
+    (1, 0.3),
+    [(X(5) + 40, yA + 67), (X(5) + 40, BY(4) + 27)],
+    num=10,
+    lp=-0.5,
+)
 d.edge("ddb", "bkp", (1, 0.7), (0, 0.7), num=11, dashed=True, lp=0.4)
 d.edge("evb", "sns", (0, 0.5), (1, 0.5), num=12, dashed=True)
 d.edge("sns", "owner", N, V, num=13, dashed=True, lp=-0.3)
 d.edge("gh", "cfn", (1, 0.5), (0, 0.5), num=14)
 d.edge("bundle", "cfn", (0, 0.5), (1, 0.5), num=15, dashed=True)
-d.edge("switch", "net", V, N, [(CX(7), LT(5) + 27), (CX(3), LT(5) + 27)], num=16, dashed=True, lp=-0.2)
+d.edge(
+    "switch", "net", V, N, [(CX(7), LT(5) + 27), (CX(3), LT(5) + 27)], num=16, dashed=True, lp=-0.2
+)
 
 LEG_Y = LT(6) + 40
 d.box("legend", 20, LEG_Y, 2100, 290, "", fill="#ffffff", stroke="#232F3E", sw=1, arc=0)
-d.text("legL", 40, LEG_Y + 12, 1020, 270,
-       "<b>Flow legend</b><br>"
-       "[1] Users call api.&lt;web domain&gt;/api/v1 or /api/instance/v1 with the Cognito ID token over HTTPS.<br>"
-       "[2] The shared weighted alias resolves to this load balancer (DNS, other repository).<br>"
-              "[3] The load balancer forwards every path to the API process on 8443 (self-signed TLS); health check every 10 s.<br>"
-       "[4] The API verifies the token against the pool keys (JWKS, cached) and checks token_use and aud.<br>"
-       "[5] The API publishes CalculationPerformed before answering 200 (and InternalErrorOccurred on failures).<br>"
-       "[6] The rule delivers calculation events to the history queue. [7] The worker long-polls the queue.<br>"
-       "[8] Messages that fail 3 times go to the DLQ. [9] The worker writes each record once (conditional put).<br>"
-       "[10] The API reads history pages from the table. [11] Prod only: PITR and 35-day backups.<br>"
-       "[12] Internal errors reach the alerts topic; [13] it emails the owner, with alarms and rollbacks.<br>"
-       "[14] PLANNED: a deploy workflow (only the CI workflows ci.yml, aws-ci.yml and custom-rules-scan.yml exist) runs sam deploy of network, data, app.<br>"
-       "[15] sam deploy packages each template into the artifacts bucket. App imports 21 exports. PLANNED: root stack (ADR 0008).<br>"
-       "[16] Dev only: the switch removes the NAT gateway and its route at 22:00, recreates them at 08:00 and "
-       "checks them at 08:15 (America/Panama).<br>No web ACL (DEV-02, IB-03). Nothing is deployed yet.", fs=13)
-d.text("legR", 1090, LEG_Y + 12, 1010, 270,
-       "<b>Notes</b><br>"
-       "Instances: Auto Scaling group in private subnets of 2 AZs, dev 1-2 t4g.micro, prod 2-4 t4g.small, Amazon Linux 2023 "
-       "arm64, IMDSv2, no SSH, no public IPv4. API and worker share each instance.<br>"
-       "Scaling: target tracking on requests per target and CPU at the t4g baseline (standard credits); alarm at the maximum; "
-       "ELB health checks replace broken instances.<br>"
-       "Rollout: CloudFormation rolling update, one instance at a time; the signal is sent only when the ALB reports the new "
-       "target healthy; a missing signal rolls back and emails.<br>"
-       "Outbound: one NAT gateway per environment (AZ a) to the AWS endpoints and the Cognito keys; S3 and DynamoDB through "
-       "gateway endpoints. Prod: single NAT gateway (DEV-07). Dev: calculations fail 22:00-08:00 (path-dependent alarms muted).<br>"
-       "Encryption: customer managed key on table, queues, topic, backups and prod app logs; prod flow logs default (DEV-12).<br>"
-       "The components view (architect_components.drawio) shows the same system as AWS resources in the account, VPC and subnets.",
-       fs=13)
+d.text(
+    "legL",
+    40,
+    LEG_Y + 12,
+    1020,
+    270,
+    "<b>Flow legend</b><br>"
+    "[1] Users call api.&lt;web domain&gt;/api/v1 or /api/instance/v1 with the Cognito ID token over HTTPS.<br>"
+    "[2] The shared weighted alias resolves to this load balancer (DNS, other repository).<br>"
+    "[3] The load balancer forwards every path to the API process on 8443 (self-signed TLS); health check every 10 s.<br>"
+    "[4] The API verifies the token against the pool keys (JWKS, cached) and checks token_use and aud.<br>"
+    "[5] The API publishes CalculationPerformed before answering 200 (and InternalErrorOccurred on failures).<br>"
+    "[6] The rule delivers calculation events to the history queue. [7] The worker long-polls the queue.<br>"
+    "[8] Messages that fail 3 times go to the DLQ. [9] The worker writes each record once (conditional put).<br>"
+    "[10] The API reads history pages from the table. [11] Prod only: PITR and 35-day backups.<br>"
+    "[12] Internal errors reach the alerts topic; [13] it emails the owner, with alarms and rollbacks.<br>"
+    "[14] PLANNED: a deploy workflow (only the CI workflows ci.yml, aws-ci.yml and custom-rules-scan.yml exist) runs sam deploy of network, data, app.<br>"
+    "[15] sam deploy packages each template into the artifacts bucket. App imports 21 exports. PLANNED: root stack (ADR 0008).<br>"
+    "[16] Dev only: the switch removes the NAT gateway and its route at 22:00, recreates them at 08:00 and "
+    "checks them at 08:15 (America/Panama).<br>No web ACL (DEV-02, IB-03). Nothing is deployed yet.",
+    fs=13,
+)
+d.text(
+    "legR",
+    1090,
+    LEG_Y + 12,
+    1010,
+    270,
+    "<b>Notes</b><br>"
+    "Instances: Auto Scaling group in private subnets of 2 AZs, dev 1-2 t4g.micro, prod 2-4 t4g.small, Amazon Linux 2023 "
+    "arm64, IMDSv2, no SSH, no public IPv4. API and worker share each instance.<br>"
+    "Scaling: target tracking on requests per target and CPU at the t4g baseline (standard credits); alarm at the maximum; "
+    "ELB health checks replace broken instances.<br>"
+    "Rollout: CloudFormation rolling update, one instance at a time; the signal is sent only when the ALB reports the new "
+    "target healthy; a missing signal rolls back and emails.<br>"
+    "Outbound: one NAT gateway per environment (AZ a) to the AWS endpoints and the Cognito keys; S3 and DynamoDB through "
+    "gateway endpoints. Prod: single NAT gateway (DEV-07). Dev: calculations fail 22:00-08:00 (path-dependent alarms muted).<br>"
+    "Encryption: customer managed key on table, queues, topic, backups and prod app logs; prod flow logs default (DEV-12).<br>"
+    "The components view (architect_components.drawio) shows the same system as AWS resources in the account, VPC and subnets.",
+    fs=13,
+)
 
 xml = d.xml()
+if ARGS.check:
+    # Same bytes as the write below (UTF-8, LF); nothing is written.
+    if not OUT.is_file() or OUT.read_bytes() != xml.encode("utf-8"):
+        print(
+            "FAIL docs/architect_layers.drawio is stale: run python scripts/diagrams/architect_layers.py"
+        )
+        sys.exit(1)
+    print("OK docs/architect_layers.drawio is up to date")
+    sys.exit(0)
 OUT.write_text(xml, encoding="utf-8", newline="\n")
 HTML_DIR.mkdir(parents=True, exist_ok=True)
-(HTML_DIR / "architect_layers.html").write_text(viewer_html(xml, W, H), encoding="utf-8", newline="\n")
+(HTML_DIR / "architect_layers.html").write_text(
+    viewer_html(xml, W, H), encoding="utf-8", newline="\n"
+)
 print("written", OUT, W, H)

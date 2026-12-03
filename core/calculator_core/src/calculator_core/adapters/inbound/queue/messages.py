@@ -54,7 +54,7 @@ def correlation_id_of(body: str) -> str | None:
     """Best effort, for logs only: the correlation id if the body carries a sane one."""
     try:
         value = json.loads(body)["detail"]["correlation_id"]
-    except (ValueError, RecursionError, KeyError, TypeError):
+    except ValueError, RecursionError, KeyError, TypeError:
         return None
     if isinstance(value, str) and 0 < len(value) <= MAX_CORRELATION_ID_LENGTH:
         return value

@@ -40,7 +40,7 @@ class ListHistoryQuery:
     cursor: str | None = None
 
     @classmethod
-    def from_params(cls, limit: str | None, cursor: str | None) -> "ListHistoryQuery":
+    def from_params(cls, limit: str | None, cursor: str | None) -> ListHistoryQuery:
         """Build the query from raw query-string values. `limit=None` means the default."""
         if limit is None:
             return cls(cursor=cursor)

@@ -30,6 +30,6 @@ class FileWorkerLiveness:
         """Seconds since the last beat; `math.inf` when the file is missing or unreadable."""
         try:
             modified = os.stat(self._path).st_mtime
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return math.inf
         return max(0.0, self._clock() - modified)

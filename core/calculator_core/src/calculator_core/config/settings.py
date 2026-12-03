@@ -46,7 +46,7 @@ class Settings:
             raise ConfigurationError("ALLOWED_ORIGIN must be an https:// origin in prod.")
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] = os.environ) -> "Settings":
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:
         return cls(
             environment=env.get("ENVIRONMENT", cls.environment),
             backend_name=env.get("BACKEND_NAME", cls.backend_name),

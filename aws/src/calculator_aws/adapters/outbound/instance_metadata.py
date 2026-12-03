@@ -43,5 +43,5 @@ class InstanceMetadata:
             return self._fetch(
                 "GET", f"{self._base_url}/{path}", {"X-aws-ec2-metadata-token": token}
             )
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return None

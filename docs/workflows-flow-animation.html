@@ -70,11 +70,11 @@ details{background:var(--panel);border:1px solid var(--line);margin-bottom:8px;p
 const DATA = {
  "title": "Instance version: GitHub Actions pipelines",
  "subtitle": "Three workflows are in the repository: the quality gates ci.yml and aws-ci.yml, and the separate custom rules scan. The deploy and destroy workflows are planned and not in the repository yet, so nothing is deployed.",
- "asOf": "2026-12-02",
+ "asOf": "2026-12-03",
  "source": ".github/workflows/ci.yml, aws-ci.yml and custom-rules-scan.yml (working tree based on develop)",
  "files": {
   "ci.yml": {
-   "role": "Top-level gate of a pull request: governance checks plus the Python gate of aws-ci.yml. Accepts workflow_call so the planned deploy workflows can use it as a gate.",
+   "role": "Top-level gate of a pull request: governance checks, the docs check of the diagram builders and the Python gate of aws-ci.yml. A newer commit on the same pull request cancels the older run. A called run has its own unique concurrency group, so a direct run of ci.yml never cancels it; it still ends when its caller run is canceled. Accepts workflow_call so the planned deploy workflows can use it as a gate.",
    "triggers": [
     "pull request to develop or main",
     "workflow_call (no caller in the repository yet)"
@@ -84,7 +84,7 @@ const DATA = {
    ]
   },
   "aws-ci.yml": {
-   "role": "Python quality gate of core/calculator_core and aws/src.",
+   "role": "Python quality gate of core/calculator_core and aws/src. A newer commit on the same pull request cancels the older direct run. Push runs and runs called by ci.yml have their own unique concurrency group, so a direct run never cancels them; a called run still ends when its ci.yml run is canceled.",
    "triggers": [
     "push to develop or main (core/**, aws/** or the file itself)",
     "pull request to any branch (same paths)",
@@ -116,7 +116,7 @@ const DATA = {
       "Checkout repository"
      ],
      "lines": [
-      23
+      35
      ]
     },
     {
@@ -126,7 +126,7 @@ const DATA = {
       "The repo-name tag value equals the repository name"
      ],
      "lines": [
-      29
+      41
      ]
     },
     {
@@ -136,7 +136,7 @@ const DATA = {
       "No stop-gap debug tracing in workflows or scripts"
      ],
      "lines": [
-      73
+      85
      ]
     },
     {
@@ -146,7 +146,7 @@ const DATA = {
       "No account id, full ARN or email address in versioned files"
      ],
      "lines": [
-      91
+      103
      ]
     },
     {
@@ -156,7 +156,7 @@ const DATA = {
       "Local working folders are not tracked"
      ],
      "lines": [
-      113
+      125
      ]
     },
     {
@@ -166,7 +166,58 @@ const DATA = {
       "Every action is pinned by commit SHA and CI files keep the safe triggers"
      ],
      "lines": [
-      124
+      136
+     ]
+    }
+   ]
+  },
+  "docs": {
+   "file": "ci.yml",
+   "job": "docs",
+   "name": "Docs: diagrams and lint",
+   "meta": "ubuntu-latest, 10 min, Python 3.14, no secrets, no AWS access",
+   "summary": "Checks that every versioned diagram builder reproduces its committed output and that the scripts pass Ruff.",
+   "tasks": [
+    {
+     "t": "Check out and set up Python",
+     "do": "Checks out without keeping the token and installs Python 3.14 with the pip cache of scripts/requirements-dev.txt.",
+     "steps": [
+      "Checkout repository",
+      "Set up Python"
+     ],
+     "lines": [
+      168,
+      173
+     ]
+    },
+    {
+     "t": "Install pinned tools",
+     "do": "pip install of scripts/requirements-dev.txt: pytest, Ruff and PyYAML, pinned with ==.",
+     "steps": [
+      "Install dependencies"
+     ],
+     "lines": [
+      180
+     ]
+    },
+    {
+     "t": "Lint and format with Ruff",
+     "do": "ruff check scripts and ruff format --check scripts (line 100, Python 3.14; the vendored drawio_lib.py is excluded).",
+     "steps": [
+      "Ruff (lint and format)"
+     ],
+     "lines": [
+      183
+     ]
+    },
+    {
+     "t": "Check diagrams are up to date",
+     "do": "pytest scripts/tests runs every builder with --check: the workflows page and the two draw.io diagrams must equal the committed files byte for byte, and an unknown flag must be rejected. No browser and no PNG export.",
+     "steps": [
+      "Pytest (diagram builders --check)"
+     ],
+     "lines": [
+      188
      ]
     }
    ]
@@ -186,8 +237,8 @@ const DATA = {
       "Set up Python"
      ],
      "lines": [
-      46,
-      51
+      55,
+      60
      ]
     },
     {
@@ -198,7 +249,7 @@ const DATA = {
      ],
      "if": "matrix project is core",
      "lines": [
-      64
+      73
      ]
     },
     {
@@ -209,7 +260,7 @@ const DATA = {
      ],
      "if": "matrix project is aws",
      "lines": [
-      73
+      82
      ]
     },
     {
@@ -220,8 +271,8 @@ const DATA = {
       "Ruff format check"
      ],
      "lines": [
-      86,
-      89
+      95,
+      98
      ]
     },
     {
@@ -231,7 +282,7 @@ const DATA = {
       "Mypy (strict, configured in pyproject.toml)"
      ],
      "lines": [
-      92
+      101
      ]
     },
     {
@@ -241,7 +292,7 @@ const DATA = {
       "Import Linter (layers)"
      ],
      "lines": [
-      95
+      104
      ]
     },
     {
@@ -251,7 +302,7 @@ const DATA = {
       "Pytest (coverage gate 85 %)"
      ],
      "lines": [
-      99
+      108
      ]
     },
     {
@@ -262,7 +313,7 @@ const DATA = {
      ],
      "if": "matrix project is core",
      "lines": [
-      103
+      112
      ]
     }
    ]
@@ -353,7 +404,7 @@ const DATA = {
    "group": "Pull requests",
    "title": "PR to develop or main, code changed",
    "desc": "The pull request changes core/**, aws/** or aws-ci.yml.",
-   "result": "Three runs, all green: CI (governance + Python gate), AWS CI (the Python gate again) and the custom rules scan. Merge is manual.",
+   "result": "Three runs, all green: CI (governance, docs and Python gate), AWS CI (the Python gate again) and the custom rules scan. Merge is manual.",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -372,9 +423,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "py1",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "ci",
      "name": "Python gate via ci.yml"
@@ -382,7 +438,7 @@ const DATA = {
     {
      "id": "py2",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "aws-ci.yml",
      "run": "own",
      "name": "Python gate, own run",
@@ -391,7 +447,7 @@ const DATA = {
     {
      "id": "scan",
      "stage": "scan",
-     "lane": 3,
+     "lane": 4,
      "run": "scan",
      "name": "Custom rules scan, own run",
      "note": "The custom rules scan also starts: it has its own trigger and no paths filter. Environment dev for develop, prod for main."
@@ -403,7 +459,7 @@ const DATA = {
    "group": "Pull requests",
    "title": "PR to develop or main, docs only",
    "desc": "No file of core/**, aws/** or aws-ci.yml changed.",
-   "result": "Two runs: CI (ci.yml has no path filter, so the Python gate still runs through it) and the custom rules scan. The separate AWS CI run does not start.",
+   "result": "Two runs: CI (ci.yml has no path filter, so the docs job and the Python gate still run through it) and the custom rules scan. The separate AWS CI run does not start.",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -421,16 +477,22 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1,
+     "note": "The docs job runs on every CI run: ci.yml has no paths filter."
+    },
+    {
      "id": "py1",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "ci"
     },
     {
      "id": "scan",
      "stage": "scan",
-     "lane": 2,
+     "lane": 3,
      "run": "scan",
      "name": "Custom rules scan, own run",
      "note": "The custom rules scan also starts: it has no paths filter. Environment dev for develop, prod for main."
@@ -512,9 +574,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "py1",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "ci",
      "name": "Python gate via ci.yml"
@@ -522,7 +589,7 @@ const DATA = {
     {
      "id": "py2",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "aws-ci.yml",
      "run": "own",
      "name": "Python gate, own run",
@@ -531,10 +598,69 @@ const DATA = {
     {
      "id": "scan",
      "stage": "scan",
-     "lane": 3,
+     "lane": 4,
      "run": "scan",
      "name": "Custom rules scan, own run",
      "note": "The custom rules scan also starts: it has no paths filter. Environment dev for develop, prod for main."
+    }
+   ]
+  },
+  {
+   "id": "pr-update",
+   "group": "Pull requests",
+   "title": "New commit while checks still run",
+   "desc": "A new commit is pushed to an open pull request to develop or main while CI and AWS CI of the previous commit still run.",
+   "result": "The runs of the older commit are canceled (one concurrency group per pull request ref, cancel-in-progress on pull_request) and new runs start for the new commit, as in 'PR to develop or main, code changed'. The custom rules scan has no concurrency setting, so its older run still finishes.",
+   "trigger": {
+    "type": "pr",
+    "title": "New commit on an open pull request",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/**, aws/** or aws-ci.yml",
+     "the runs of the new commit are not drawn"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "outcome": "canceled"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1,
+     "outcome": "canceled"
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "ci",
+     "name": "Python gate via ci.yml",
+     "outcome": "canceled",
+     "note": "Canceled with the CI run that calls it."
+    },
+    {
+     "id": "py2",
+     "stage": "py",
+     "lane": 3,
+     "via": "aws-ci.yml",
+     "run": "own",
+     "name": "Python gate, own run",
+     "outcome": "canceled",
+     "note": "The direct AWS CI run has its own group per pull request ref and is canceled too."
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 4,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "No concurrency setting in custom-rules-scan.yml: the older scan still finishes."
     }
    ]
   },
@@ -637,7 +763,7 @@ const DATA = {
    "group": "Called by another workflow",
    "title": "CI called as a gate (no caller yet)",
    "desc": "ci.yml accepts workflow_call so that the planned deploy workflows can use it as a gate; none of them is in the repository yet.",
-   "result": "A caller would get governance plus the Python gate and could wait for both.",
+   "result": "A caller would get governance, the docs check and the Python gate and could wait for all three. A called run has its own unique concurrency group, so a direct run of ci.yml never cancels it; it still ends when its caller run is canceled.",
    "trigger": {
     "type": "call",
     "title": "Another workflow calls ci.yml",
@@ -654,9 +780,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "py1",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "ci"
     }
@@ -712,9 +843,14 @@ const DATA = {
      "note": "A literal repo-name differs from the repository name; the log gives file and line."
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "py1",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "ci"
     }
@@ -745,9 +881,14 @@ const DATA = {
      "note": "A script uses shell tracing. The step sends its error lines into grep -q, so the log does not name the file."
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "py1",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "ci"
     }
@@ -778,9 +919,14 @@ const DATA = {
      "note": "File and line are reported, not the value."
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "py1",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "ci"
     }
@@ -811,9 +957,14 @@ const DATA = {
      "note": "specs, a related-docs folder or an ignored file is in git."
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "py1",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "ci"
     }
@@ -844,9 +995,14 @@ const DATA = {
      "note": "An action is not pinned by SHA, or a CI file uses an environment, a secret, an OIDC token or a risky trigger."
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "py1",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "ci"
     }
@@ -875,9 +1031,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -891,7 +1052,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -925,9 +1086,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -941,7 +1107,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -975,9 +1141,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -991,7 +1162,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -1025,9 +1196,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -1041,7 +1217,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -1075,9 +1251,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -1091,7 +1272,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -1125,9 +1306,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -1141,7 +1327,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -1175,9 +1361,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -1188,7 +1379,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -1225,9 +1416,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -1238,7 +1434,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -1275,9 +1471,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -1288,7 +1489,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -1325,9 +1526,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -1338,7 +1544,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -1375,9 +1581,14 @@ const DATA = {
      "lane": 0
     },
     {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1
+    },
+    {
      "id": "core",
      "stage": "py",
-     "lane": 1,
+     "lane": 2,
      "via": "ci.yml",
      "run": "core",
      "name": "Python gate (core)",
@@ -1388,7 +1599,7 @@ const DATA = {
     {
      "id": "aws",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
      "via": "ci.yml",
      "run": "aws",
      "name": "Python gate (aws)",
@@ -1399,6 +1610,120 @@ const DATA = {
      "outcome": "failed",
      "failAt": 6,
      "note": "A test of calculator_aws or natswitch fails, or coverage is under 85 %."
+    }
+   ]
+  },
+  {
+   "id": "docs-inst",
+   "group": "Docs failures",
+   "title": "docs: install fails",
+   "desc": "A pin of scripts/requirements-dev.txt cannot be installed. The next steps of the job do not run.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in scripts/requirements-dev.txt"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1,
+     "outcome": "failed",
+     "failAt": 1,
+     "note": "pip cannot resolve or download a pinned tool."
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "ci"
+    }
+   ]
+  },
+  {
+   "id": "docs-ruff",
+   "group": "Docs failures",
+   "title": "docs: Ruff fails",
+   "desc": "A diagram builder or a test under scripts has a lint finding or is not formatted. The diagram check does not run.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes under scripts/"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1,
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "Lint finding or unformatted file under scripts."
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "ci"
+    }
+   ]
+  },
+  {
+   "id": "docs-stale",
+   "group": "Docs failures",
+   "title": "docs: committed diagram is stale",
+   "desc": "A source of a diagram changed (data.json, a draw.io builder, or a workflow YAML, whose line numbers the workflows page shows) and the output under docs/ was not regenerated.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in scripts/diagrams/ or .github/workflows/ without the regenerated page"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1,
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "A builder --check exits 1; the log names the file to regenerate."
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "ci"
     }
    ]
   },
