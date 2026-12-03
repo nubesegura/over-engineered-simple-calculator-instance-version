@@ -69,9 +69,9 @@ details{background:var(--panel);border:1px solid var(--line);margin-bottom:8px;p
 <script>
 const DATA = {
  "title": "Instance version: GitHub Actions pipelines",
- "subtitle": "Only the two quality gates are in the repository: ci.yml and aws-ci.yml. The deploy and destroy workflows are planned and not in the repository yet, so nothing is deployed.",
- "asOf": "2026-11-29",
- "source": ".github/workflows/ci.yml and aws-ci.yml (committed on develop)",
+ "subtitle": "Three workflows are in the repository: the quality gates ci.yml and aws-ci.yml, and the separate custom rules scan. The deploy and destroy workflows are planned and not in the repository yet, so nothing is deployed.",
+ "asOf": "2026-12-02",
+ "source": ".github/workflows/ci.yml, aws-ci.yml and custom-rules-scan.yml (working tree based on develop)",
  "files": {
   "ci.yml": {
    "role": "Top-level gate of a pull request: governance checks plus the Python gate of aws-ci.yml. Accepts workflow_call so the planned deploy workflows can use it as a gate.",
@@ -89,6 +89,14 @@ const DATA = {
     "push to develop or main (core/**, aws/** or the file itself)",
     "pull request to any branch (same paths)",
     "workflow_call from ci.yml"
+   ],
+   "calls": []
+  },
+  "custom-rules-scan.yml": {
+   "role": "Separate gate: checks out the private rules repository nubesegura-checkov-custom-rules at a pinned commit (v1.2.1) and runs its scan tool with only the custom Checkov controls of the target environment on aws/. A local job, because a public repository cannot call a reusable workflow of a private one. No other workflow depends on it; it blocks a merge only if it is made a required status check.",
+   "triggers": [
+    "push to develop or main (no paths filter)",
+    "pull request to develop or main (no paths filter)"
    ],
    "calls": []
   }
@@ -123,7 +131,7 @@ const DATA = {
     },
     {
      "t": "Forbid shell tracing",
-     "do": "No set -x, set -o xtrace or bash -x in .github, scripts, aws/scripts, aws/instance or any .sh file.",
+     "do": "No shell tracing (the xtrace option, set or passed to bash) in .github, scripts, aws/scripts, aws/instance or any .sh file.",
      "steps": [
       "No stop-gap debug tracing in workflows or scripts"
      ],
@@ -258,6 +266,85 @@ const DATA = {
      ]
     }
    ]
+  },
+  "scan": {
+   "file": "custom-rules-scan.yml",
+   "job": "custom-rules-scan",
+   "name": "Custom rules scan",
+   "meta": "ubuntu-latest, 15 min; rules nubesegura-checkov-custom-rules at commit 698ec00 (v1.2.1); scan directory aws; secret CHECKOV_RULES_READ_TOKEN",
+   "summary": "Checks out this repository and the private rules repository at the pinned commit, then runs only the custom controls of the environment the change goes to. Any failure without a valid central exception blocks.",
+   "tasks": [
+    {
+     "t": "Check out this repository",
+     "steps": [
+      "Check out this repository"
+     ],
+     "do": "Checks out this repository into app/ without keeping the token.",
+     "lines": [
+      31
+     ]
+    },
+    {
+     "t": "Check out the rules at the pin",
+     "steps": [
+      "Check out the rules"
+     ],
+     "do": "Checks out nubesegura-checkov-custom-rules at the commit in RULES_COMMIT (v1.2.1) with the read token CHECKOV_RULES_READ_TOKEN, so rules, exceptions and the Checkov pin come from one release. Fails when the token is missing or cannot read the repository.",
+     "lines": [
+      37
+     ]
+    },
+    {
+     "t": "Set up Python 3.12",
+     "steps": [
+      "Set up Python"
+     ],
+     "do": "Installs Python 3.12 with the pip cache of the rules requirements.",
+     "lines": [
+      46
+     ]
+    },
+    {
+     "t": "Install Checkov 3.4.12",
+     "steps": [
+      "Install Checkov"
+     ],
+     "do": "pip install of the rules requirements.txt, which pins Checkov 3.4.12.",
+     "lines": [
+      53
+     ]
+    },
+    {
+     "t": "Resolve the environment",
+     "steps": [
+      "Resolve the environment"
+     ],
+     "do": "The scan tool of the rules repository maps the branch: pull request = target branch, push = pushed branch; develop = dev, main = prod (BRANCH_ENVIRONMENTS); an unmapped branch would fall back to dev with a notice.",
+     "lines": [
+      56
+     ]
+    },
+    {
+     "t": "Run the environment controls",
+     "steps": [
+      "Scan with the custom rules"
+     ],
+     "do": "Checkov on aws/ with only the custom controls of the environment (dev: SC-AWS-S3-001 and 003; prod: SC-AWS-S3-001 to 004); built-in checks do not run. A file Checkov cannot parse stops the scan with an error.",
+     "lines": [
+      79
+     ]
+    },
+    {
+     "t": "Summarise and pass or block",
+     "steps": [
+      "Scan with the custom rules"
+     ],
+     "do": "Same step: writes the job summary (PASSED, FAILED, EXCEPTED, REJECTED-SKIP) and fails on any FAILED or REJECTED-SKIP without a valid exception in exceptions.yaml of the pinned rules commit.",
+     "lines": [
+      79
+     ]
+    }
+   ]
   }
  },
  "scenarios": [
@@ -266,7 +353,7 @@ const DATA = {
    "group": "Pull requests",
    "title": "PR to develop or main, code changed",
    "desc": "The pull request changes core/**, aws/** or aws-ci.yml.",
-   "result": "Two runs, both green: CI (governance + Python gate) and AWS CI (the Python gate again). Merge is manual.",
+   "result": "Three runs, all green: CI (governance + Python gate), AWS CI (the Python gate again) and the custom rules scan. Merge is manual.",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -274,7 +361,8 @@ const DATA = {
     "entry": "ci.yml",
     "inputs": [
      "changes in core/**, aws/** or aws-ci.yml",
-     "aws-ci.yml starts on its own too"
+     "aws-ci.yml starts on its own too",
+     "custom-rules-scan.yml starts on its own too"
     ]
    },
    "stages": [
@@ -299,6 +387,14 @@ const DATA = {
      "run": "own",
      "name": "Python gate, own run",
      "note": "aws-ci.yml also starts by itself because its paths changed, so the same gate runs twice."
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 3,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "The custom rules scan also starts: it has its own trigger and no paths filter. Environment dev for develop, prod for main."
     }
    ]
   },
@@ -307,14 +403,15 @@ const DATA = {
    "group": "Pull requests",
    "title": "PR to develop or main, docs only",
    "desc": "No file of core/**, aws/** or aws-ci.yml changed.",
-   "result": "One CI run. ci.yml has no path filter, so the Python gate still runs through ci.yml; the separate AWS CI run does not start.",
+   "result": "Two runs: CI (ci.yml has no path filter, so the Python gate still runs through it) and the custom rules scan. The separate AWS CI run does not start.",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "only docs or other files changed"
+     "only docs or other files changed",
+     "custom-rules-scan.yml starts on its own too"
     ]
    },
    "stages": [
@@ -329,6 +426,14 @@ const DATA = {
      "lane": 1,
      "via": "ci.yml",
      "run": "ci"
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 2,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "The custom rules scan also starts: it has no paths filter. Environment dev for develop, prod for main."
     }
    ]
   },
@@ -389,14 +494,15 @@ const DATA = {
    "group": "Pull requests",
    "title": "PR that edits only aws-ci.yml",
    "desc": "The path filter includes the workflow file itself, so its own changes are tested.",
-   "result": "Same two runs as a code change.",
+   "result": "Same three runs as a code change.",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "only .github/workflows/aws-ci.yml changed"
+     "only .github/workflows/aws-ci.yml changed",
+     "custom-rules-scan.yml starts on its own too"
     ]
    },
    "stages": [
@@ -421,6 +527,14 @@ const DATA = {
      "run": "own",
      "name": "Python gate, own run",
      "note": "aws-ci.yml also starts by itself because its paths changed, so the same gate runs twice."
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 3,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "The custom rules scan also starts: it has no paths filter. Environment dev for develop, prod for main."
     }
    ]
   },
@@ -429,14 +543,15 @@ const DATA = {
    "group": "Pushes",
    "title": "Push to develop or main, code changed",
    "desc": "Includes the push made by merging a pull request.",
-   "result": "Only AWS CI runs. Governance runs on pull requests only. Nothing is deployed: the deploy workflows are planned, not in the repository yet.",
+   "result": "AWS CI and the custom rules scan run. Governance runs on pull requests only. Nothing is deployed: the deploy workflows are planned, not in the repository yet.",
    "trigger": {
     "type": "push",
     "title": "Push or merge",
     "ref": "develop or main",
     "entry": "aws-ci.yml",
     "inputs": [
-     "changes in core/**, aws/** or aws-ci.yml"
+     "changes in core/**, aws/** or aws-ci.yml",
+     "custom-rules-scan.yml starts on its own too"
     ]
    },
    "stages": [
@@ -446,6 +561,14 @@ const DATA = {
      "lane": 0,
      "via": "aws-ci.yml",
      "run": "own"
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 1,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "The custom rules scan also starts on the push. Environment dev for develop, prod for main."
     }
    ]
   },
@@ -454,14 +577,15 @@ const DATA = {
    "group": "Pushes",
    "title": "Push to develop or main, docs only",
    "desc": "No filtered path changed.",
-   "result": "No workflow run is created. The box is grey to show what does not run.",
+   "result": "AWS CI does not start (grey box); only the custom rules scan runs.",
    "trigger": {
     "type": "push",
     "title": "Push or merge",
     "ref": "develop or main",
     "entry": "aws-ci.yml",
     "inputs": [
-     "only docs or other files changed"
+     "only docs or other files changed",
+     "custom-rules-scan.yml starts on its own too"
     ]
    },
    "stages": [
@@ -473,6 +597,14 @@ const DATA = {
      "run": "own",
      "outcome": "skipped",
      "note": "The paths filter does not match, so nothing starts."
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 1,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "The custom rules scan has no paths filter, so it runs even when only docs changed. Environment dev for develop, prod for main."
     }
    ]
   },
@@ -1267,6 +1399,258 @@ const DATA = {
      "outcome": "failed",
      "failAt": 6,
      "note": "A test of calculator_aws or natswitch fails, or coverage is under 85 %."
+    }
+   ]
+  },
+  {
+   "id": "crs-pr-dev",
+   "group": "Custom rules scan",
+   "title": "PR to develop, dev controls pass",
+   "desc": "A pull request targets develop, so the target branch maps to dev and only the dev controls run.",
+   "result": "Green. A local run of the same scan on the develop tree (2026-12-02, Checkov 3.4.12, rules v1.2.1) gave PASSED 2, FAILED 0. Merging is blocked by this run only if it is made a required status check (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop",
+    "ref": "base: develop",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: dev",
+     "controls SC-AWS-S3-001, SC-AWS-S3-003",
+     "CI and AWS CI run beside it (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "note": "Target branch develop -> dev. Two custom controls run on aws/ and both pass."
+    }
+   ]
+  },
+  {
+   "id": "crs-push-main",
+   "group": "Custom rules scan",
+   "title": "Push to main, prod controls pass",
+   "desc": "A push to main, for example the merge of a release pull request. The pushed branch maps to prod.",
+   "result": "Green. A local run of the same scan on the develop tree (2026-12-02) with the prod controls gave PASSED 4, FAILED 0. Nothing is deployed.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or merge to main",
+    "ref": "main",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: prod",
+     "controls SC-AWS-S3-001 to SC-AWS-S3-004",
+     "AWS CI runs beside it if code changed (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "note": "Pushed branch main -> prod. Four custom controls run on aws/ and all pass."
+    }
+   ]
+  },
+  {
+   "id": "crs-other",
+   "group": "Custom rules scan",
+   "title": "Push or PR to another branch",
+   "desc": "The triggers list only develop and main.",
+   "result": "The scan does not start. The fallback of the scan tool (unmapped branch -> dev with a notice) is never reached from this repository.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or PR to another branch",
+    "ref": "any other branch",
+    "entry": "custom-rules-scan.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    }
+   ]
+  },
+  {
+   "id": "crs-failed",
+   "group": "Custom rules scan",
+   "title": "Control fails, no exception",
+   "desc": "A change to aws/ breaks a custom control, for example a prod-only control on a pull request to main. Deduced from the workflow and the scan tool of the rules repository, not observed in a run.",
+   "result": "Red. The job summary lists the blocking control and resource address. Fix the template or request a central exception in the rules repository.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to main",
+    "ref": "base: main",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: prod",
+     "one S3 bucket breaks a control"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "FAILED 1 and no exception for this repository, branch, control and resource: the job fails."
+    }
+   ]
+  },
+  {
+   "id": "crs-skip",
+   "group": "Custom rules scan",
+   "title": "Inline skip is rejected",
+   "desc": "A template adds a Metadata checkov skip for a custom control instead of fixing it. Deduced from the workflow and the scan tool of the rules repository, not observed in a run.",
+   "result": "Red. The result is REJECTED-SKIP, which blocks like a failure. Only a central exception can accept it.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop",
+    "ref": "base: develop",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: dev",
+     "inline skip of SC-AWS-S3-001"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "Checkov reports the control as skipped; the scan tool counts it as REJECTED-SKIP and blocks."
+    }
+   ]
+  },
+  {
+   "id": "crs-excepted",
+   "group": "Custom rules scan",
+   "title": "Failure with a valid exception",
+   "desc": "A failure matches an unexpired entry of exceptions.yaml at the rules commit this repository pins. Release v1.2.1 has no exceptions, so this needs a new rules release and an update of RULES_COMMIT here. Deduced from the workflow and the scan tool of the rules repository, not observed in a run.",
+   "result": "Green. The summary shows the result as EXCEPTED with its reason and expiry date.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop",
+    "ref": "base: develop",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: dev",
+     "exception: repo, branch, control (and resource)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "note": "FAILED becomes EXCEPTED, so nothing blocks."
+    }
+   ]
+  },
+  {
+   "id": "crs-expired",
+   "group": "Custom rules scan",
+   "title": "Exception expired",
+   "desc": "The same failure after the expiry date of its exception; the pin did not change. Deduced from the workflow and the scan tool of the rules repository, not observed in a run.",
+   "result": "Red again. The blocking row carries a note with the expiry date. Renew the exception or fix the code.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or merge to develop",
+    "ref": "develop",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: dev",
+     "exception past its expiry date"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "An expired exception no longer applies, so the failure blocks."
+    }
+   ]
+  },
+  {
+   "id": "crs-token",
+   "group": "Custom rules scan",
+   "title": "Read token missing",
+   "desc": "The secret CHECKOV_RULES_READ_TOKEN is not set, expired or cannot read the rules repository. Pull requests from forks (this repository is public) receive no secrets, and pull requests opened by Dependabot only receive Dependabot secrets, so both land here unless the token is also stored as a Dependabot secret. Deduced from the workflow, not observed in a run.",
+   "result": "Red before any control runs. Store a read-only token for the rules repository as the secret.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "secret empty or without read access",
+     "fork or Dependabot pull request"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "failed",
+     "failAt": 1,
+     "note": "The checkout of the private rules repository fails; the scan never starts."
+    }
+   ]
+  },
+  {
+   "id": "crs-parse",
+   "group": "Custom rules scan",
+   "title": "A file cannot be parsed",
+   "desc": "A template under aws/ is broken so that Checkov cannot read it. Deduced from the workflow and the scan tool of the rules repository, not observed in a run.",
+   "result": "Red with an error, not green: the scan fails closed so an unreadable file cannot hide a failure.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "broken template under aws/"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "failed",
+     "failAt": 5,
+     "note": "Checkov output cannot be used, so the scan stops with an error."
     }
    ]
   }
