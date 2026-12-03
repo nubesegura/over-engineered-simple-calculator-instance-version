@@ -140,7 +140,7 @@ d.text("legL", 40, LEG_Y + 12, 1020, 270,
        "[8] Messages that fail 3 times go to the DLQ. [9] The worker writes each record once (conditional put).<br>"
        "[10] The API reads history pages from the table. [11] Prod only: PITR and 35-day backups.<br>"
        "[12] Internal errors reach the alerts topic; [13] it emails the owner, with alarms and rollbacks.<br>"
-       "[14] PLANNED: a deploy workflow (only the CI gates ci.yml and aws-ci.yml exist) runs sam deploy of network, data, app.<br>"
+       "[14] PLANNED: a deploy workflow (only the CI workflows ci.yml, aws-ci.yml and custom-rules-scan.yml exist) runs sam deploy of network, data, app.<br>"
        "[15] sam deploy packages each template into the artifacts bucket. App imports 21 exports. PLANNED: root stack (ADR 0008).<br>"
        "[16] Dev only: the switch removes the NAT gateway and its route at 22:00, recreates them at 08:00 and "
        "checks them at 08:15 (America/Panama).<br>No web ACL (DEV-02, IB-03). Nothing is deployed yet.", fs=13)

@@ -27,7 +27,7 @@ def env(tmp_path: Path) -> dict[str, str]:
         "HEARTBEAT_FILE": str(tmp_path / "heartbeat"),
         "TLS_CERTIFICATE_FILE": str(certificate),
         "TLS_KEY_FILE": str(key),
-        "HISTORY_QUEUE_URL": "https://sqs.us-east-2.amazonaws.com/000000000000/history-test",
+        "HISTORY_QUEUE_URL": "https://sqs.us-east-2.amazonaws.com/123456789012/history-test",
         "AUTOSCALING_GROUP_NAME": "asg-test",
         "LIFECYCLE_HOOK_NAME": "asgh-test",
     }

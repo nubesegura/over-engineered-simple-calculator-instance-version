@@ -1,0 +1,1519 @@
+{
+ "title": "Instance version: GitHub Actions pipelines",
+ "subtitle": "Three workflows are in the repository: the quality gates ci.yml and aws-ci.yml, and the separate custom rules scan. The deploy and destroy workflows are planned and not in the repository yet, so nothing is deployed.",
+ "asOf": "2026-12-02",
+ "source": ".github/workflows/ci.yml, aws-ci.yml and custom-rules-scan.yml (working tree based on develop)",
+ "files": {
+  "ci.yml": {
+   "role": "Top-level gate of a pull request: governance checks plus the Python gate of aws-ci.yml. Accepts workflow_call so the planned deploy workflows can use it as a gate.",
+   "triggers": [
+    "pull request to develop or main",
+    "workflow_call (no caller in the repository yet)"
+   ]
+  },
+  "aws-ci.yml": {
+   "role": "Python quality gate of core/calculator_core and aws/src.",
+   "triggers": [
+    "push to develop or main (core/**, aws/** or the file itself)",
+    "pull request to any branch (same paths)",
+    "workflow_call from ci.yml"
+   ]
+  },
+  "custom-rules-scan.yml": {
+   "role": "Separate gate: checks out the private rules repository nubesegura-checkov-custom-rules at a pinned commit (v1.2.1) and runs its scan tool with only the custom Checkov controls of the target environment on aws/. A local job, because a public repository cannot call a reusable workflow of a private one. No other workflow depends on it; it blocks a merge only if it is made a required status check.",
+   "triggers": [
+    "push to develop or main (no paths filter)",
+    "pull request to develop or main (no paths filter)"
+   ]
+  }
+ },
+ "stages": {
+  "gov": {
+   "file": "ci.yml",
+   "job": "governance",
+   "name": "Governance and data leaks",
+   "meta": "ubuntu-latest, 10 min, no secrets, no AWS access",
+   "summary": "Checks the versioned files of the repository for wrong tags, leaked data and unsafe workflow settings.",
+   "tasks": [
+    {
+     "t": "Check out repository",
+     "do": "Checks out the code without keeping the token.",
+     "steps": [
+      "Checkout repository"
+     ]
+    },
+    {
+     "t": "Check repo-name tag value",
+     "do": "Every literal repo-name value in versioned files under aws must equal the repository name; references resolved at deploy time are ignored.",
+     "steps": [
+      "The repo-name tag value equals the repository name"
+     ]
+    },
+    {
+     "t": "Forbid shell tracing",
+     "do": "No shell tracing (the xtrace option, set or passed to bash) in .github, scripts, aws/scripts, aws/instance or any .sh file.",
+     "steps": [
+      "No stop-gap debug tracing in workflows or scripts"
+     ]
+    },
+    {
+     "t": "Scan for ids and emails",
+     "do": "No account id, full ARN or email address in any versioned file; documentation placeholders are allowed. Reports file and line only.",
+     "steps": [
+      "No account id, full ARN or email address in versioned files"
+     ]
+    },
+    {
+     "t": "Check local folders untracked",
+     "do": "specs, *-related-docs and every ignored file must not be tracked by git.",
+     "steps": [
+      "Local working folders are not tracked"
+     ]
+    },
+    {
+     "t": "Check action pins and triggers",
+     "do": "Every action uses a 40-character SHA; ci.yml and aws-ci.yml have no environment, secrets, OIDC token permission or risky triggers.",
+     "steps": [
+      "Every action is pinned by commit SHA and CI files keep the safe triggers"
+     ]
+    }
+   ]
+  },
+  "py": {
+   "file": "aws-ci.yml",
+   "job": "python",
+   "name": "Python gate (core + aws)",
+   "meta": "matrix of 2 in parallel: core (core/calculator_core) and aws (aws/src); fail-fast off; ubuntu-latest, 20 min, Python 3.14",
+   "summary": "Runs lint, types, layers and tests twice in parallel, once per project folder. One failing project does not cancel the other.",
+   "tasks": [
+    {
+     "t": "Check out and set up Python",
+     "do": "Checks out without keeping the token and installs Python 3.14 with the pip cache.",
+     "steps": [
+      "Checkout repository",
+      "Set up Python"
+     ]
+    },
+    {
+     "t": "Install dependencies (core)",
+     "do": "pip install --require-hashes of requirements.txt, then an editable install with the dev extra.",
+     "steps": [
+      "Install dependencies (core)"
+     ],
+     "if": "matrix project is core"
+    },
+    {
+     "t": "Install dependencies (aws)",
+     "do": "pip install --require-hashes of requirements.txt, then the dev extra read from pyproject.toml.",
+     "steps": [
+      "Install dependencies (aws)"
+     ],
+     "if": "matrix project is aws"
+    },
+    {
+     "t": "Lint and format with Ruff",
+     "do": "ruff check . and ruff format --check . in the project folder.",
+     "steps": [
+      "Ruff check",
+      "Ruff format check"
+     ]
+    },
+    {
+     "t": "Check types with mypy",
+     "do": "mypy strict with the settings of pyproject.toml; the aws project also covers natswitch and export_openapi.py.",
+     "steps": [
+      "Mypy (strict, configured in pyproject.toml)"
+     ]
+    },
+    {
+     "t": "Check import layers",
+     "do": "lint-imports with the .importlinter contracts of the project.",
+     "steps": [
+      "Import Linter (layers)"
+     ]
+    },
+    {
+     "t": "Run pytest, coverage 85%",
+     "do": "pytest with --cov-fail-under=85; core includes the contract tests, aws includes calculator_aws and natswitch.",
+     "steps": [
+      "Pytest (coverage gate 85 %)"
+     ]
+    },
+    {
+     "t": "Check 100% core coverage",
+     "do": "coverage report must be 100 % for domain and use cases, using the same data.",
+     "steps": [
+      "Coverage gate 100 % (domain and use cases)"
+     ],
+     "if": "matrix project is core"
+    }
+   ]
+  },
+  "scan": {
+   "file": "custom-rules-scan.yml",
+   "job": "custom-rules-scan",
+   "name": "Custom rules scan",
+   "meta": "ubuntu-latest, 15 min; rules nubesegura-checkov-custom-rules at commit 698ec00 (v1.2.1); scan directory aws; secret CHECKOV_RULES_READ_TOKEN",
+   "summary": "Checks out this repository and the private rules repository at the pinned commit, then runs only the custom controls of the environment the change goes to. Any failure without a valid central exception blocks.",
+   "tasks": [
+    {
+     "t": "Check out this repository",
+     "steps": [
+      "Check out this repository"
+     ],
+     "do": "Checks out this repository into app/ without keeping the token."
+    },
+    {
+     "t": "Check out the rules at the pin",
+     "steps": [
+      "Check out the rules"
+     ],
+     "do": "Checks out nubesegura-checkov-custom-rules at the commit in RULES_COMMIT (v1.2.1) with the read token CHECKOV_RULES_READ_TOKEN, so rules, exceptions and the Checkov pin come from one release. Fails when the token is missing or cannot read the repository."
+    },
+    {
+     "t": "Set up Python 3.12",
+     "steps": [
+      "Set up Python"
+     ],
+     "do": "Installs Python 3.12 with the pip cache of the rules requirements."
+    },
+    {
+     "t": "Install Checkov 3.4.12",
+     "steps": [
+      "Install Checkov"
+     ],
+     "do": "pip install of the rules requirements.txt, which pins Checkov 3.4.12."
+    },
+    {
+     "t": "Resolve the environment",
+     "steps": [
+      "Resolve the environment"
+     ],
+     "do": "The scan tool of the rules repository maps the branch: pull request = target branch, push = pushed branch; develop = dev, main = prod (BRANCH_ENVIRONMENTS); an unmapped branch would fall back to dev with a notice."
+    },
+    {
+     "t": "Run the environment controls",
+     "steps": [
+      "Scan with the custom rules"
+     ],
+     "do": "Checkov on aws/ with only the custom controls of the environment (dev: SC-AWS-S3-001 and 003; prod: SC-AWS-S3-001 to 004); built-in checks do not run. A file Checkov cannot parse stops the scan with an error."
+    },
+    {
+     "t": "Summarise and pass or block",
+     "steps": [
+      "Scan with the custom rules"
+     ],
+     "do": "Same step: writes the job summary (PASSED, FAILED, EXCEPTED, REJECTED-SKIP) and fails on any FAILED or REJECTED-SKIP without a valid exception in exceptions.yaml of the pinned rules commit."
+    }
+   ]
+  }
+ },
+ "scenarios": [
+  {
+   "id": "pr-code",
+   "group": "Pull requests",
+   "title": "PR to develop or main, code changed",
+   "desc": "The pull request changes core/**, aws/** or aws-ci.yml.",
+   "result": "Three runs, all green: CI (governance + Python gate), AWS CI (the Python gate again) and the custom rules scan. Merge is manual.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/**, aws/** or aws-ci.yml",
+     "aws-ci.yml starts on its own too",
+     "custom-rules-scan.yml starts on its own too"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "ci",
+     "name": "Python gate via ci.yml"
+    },
+    {
+     "id": "py2",
+     "stage": "py",
+     "lane": 2,
+     "via": "aws-ci.yml",
+     "run": "own",
+     "name": "Python gate, own run",
+     "note": "aws-ci.yml also starts by itself because its paths changed, so the same gate runs twice."
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 3,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "The custom rules scan also starts: it has its own trigger and no paths filter. Environment dev for develop, prod for main."
+    }
+   ]
+  },
+  {
+   "id": "pr-docs",
+   "group": "Pull requests",
+   "title": "PR to develop or main, docs only",
+   "desc": "No file of core/**, aws/** or aws-ci.yml changed.",
+   "result": "Two runs: CI (ci.yml has no path filter, so the Python gate still runs through it) and the custom rules scan. The separate AWS CI run does not start.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "only docs or other files changed",
+     "custom-rules-scan.yml starts on its own too"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "ci"
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 2,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "The custom rules scan also starts: it has no paths filter. Environment dev for develop, prod for main."
+    }
+   ]
+  },
+  {
+   "id": "pr-other-code",
+   "group": "Pull requests",
+   "title": "PR to another branch, code changed",
+   "desc": "The base branch is not develop or main. aws-ci.yml has no branch filter on pull requests.",
+   "result": "Only AWS CI runs. Governance is not checked.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to another branch",
+    "ref": "base: any other branch",
+    "entry": "aws-ci.yml",
+    "inputs": [
+     "changes in core/**, aws/** or aws-ci.yml"
+    ]
+   },
+   "stages": [
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 0,
+     "via": "aws-ci.yml",
+     "run": "own"
+    }
+   ]
+  },
+  {
+   "id": "pr-other-docs",
+   "group": "Pull requests",
+   "title": "PR to another branch, docs only",
+   "desc": "The base branch is not develop or main, and no filtered path changed.",
+   "result": "No workflow run is created. The box is grey to show what does not run.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to another branch",
+    "ref": "base: any other branch",
+    "entry": "aws-ci.yml",
+    "inputs": [
+     "only docs or other files changed"
+    ]
+   },
+   "stages": [
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 0,
+     "via": "aws-ci.yml",
+     "run": "own",
+     "outcome": "skipped",
+     "note": "No filter matches, so nothing starts."
+    }
+   ]
+  },
+  {
+   "id": "pr-workflow",
+   "group": "Pull requests",
+   "title": "PR that edits only aws-ci.yml",
+   "desc": "The path filter includes the workflow file itself, so its own changes are tested.",
+   "result": "Same three runs as a code change.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "only .github/workflows/aws-ci.yml changed",
+     "custom-rules-scan.yml starts on its own too"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "ci",
+     "name": "Python gate via ci.yml"
+    },
+    {
+     "id": "py2",
+     "stage": "py",
+     "lane": 2,
+     "via": "aws-ci.yml",
+     "run": "own",
+     "name": "Python gate, own run",
+     "note": "aws-ci.yml also starts by itself because its paths changed, so the same gate runs twice."
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 3,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "The custom rules scan also starts: it has no paths filter. Environment dev for develop, prod for main."
+    }
+   ]
+  },
+  {
+   "id": "push-code",
+   "group": "Pushes",
+   "title": "Push to develop or main, code changed",
+   "desc": "Includes the push made by merging a pull request.",
+   "result": "AWS CI and the custom rules scan run. Governance runs on pull requests only. Nothing is deployed: the deploy workflows are planned, not in the repository yet.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or merge",
+    "ref": "develop or main",
+    "entry": "aws-ci.yml",
+    "inputs": [
+     "changes in core/**, aws/** or aws-ci.yml",
+     "custom-rules-scan.yml starts on its own too"
+    ]
+   },
+   "stages": [
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 0,
+     "via": "aws-ci.yml",
+     "run": "own"
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 1,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "The custom rules scan also starts on the push. Environment dev for develop, prod for main."
+    }
+   ]
+  },
+  {
+   "id": "push-docs",
+   "group": "Pushes",
+   "title": "Push to develop or main, docs only",
+   "desc": "No filtered path changed.",
+   "result": "AWS CI does not start (grey box); only the custom rules scan runs.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or merge",
+    "ref": "develop or main",
+    "entry": "aws-ci.yml",
+    "inputs": [
+     "only docs or other files changed",
+     "custom-rules-scan.yml starts on its own too"
+    ]
+   },
+   "stages": [
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 0,
+     "via": "aws-ci.yml",
+     "run": "own",
+     "outcome": "skipped",
+     "note": "The paths filter does not match, so nothing starts."
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 1,
+     "run": "scan",
+     "name": "Custom rules scan, own run",
+     "note": "The custom rules scan has no paths filter, so it runs even when only docs changed. Environment dev for develop, prod for main."
+    }
+   ]
+  },
+  {
+   "id": "push-feature",
+   "group": "Pushes",
+   "title": "Push to a feature branch",
+   "desc": "Pushes run only on develop and main.",
+   "result": "Nothing runs on the push; checks start with the pull request.",
+   "trigger": {
+    "type": "push",
+    "title": "Push to a feature branch",
+    "ref": "any other branch",
+    "entry": "aws-ci.yml"
+   },
+   "stages": [
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 0,
+     "via": "aws-ci.yml",
+     "run": "own",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    }
+   ]
+  },
+  {
+   "id": "call-ci",
+   "group": "Called by another workflow",
+   "title": "CI called as a gate (no caller yet)",
+   "desc": "ci.yml accepts workflow_call so that the planned deploy workflows can use it as a gate; none of them is in the repository yet.",
+   "result": "A caller would get governance plus the Python gate and could wait for both.",
+   "trigger": {
+    "type": "call",
+    "title": "Another workflow calls ci.yml",
+    "ref": "ref of the caller",
+    "entry": "ci.yml",
+    "inputs": [
+     "no caller exists yet"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "ci"
+    }
+   ]
+  },
+  {
+   "id": "call-aws",
+   "group": "Called by another workflow",
+   "title": "AWS CI called by ci.yml",
+   "desc": "ci.yml calls aws-ci.yml on each of its runs; the path filters do not apply to a call.",
+   "result": "The Python gate runs as a job of the calling CI run.",
+   "trigger": {
+    "type": "call",
+    "title": "ci.yml calls aws-ci.yml",
+    "ref": "pull request merge ref",
+    "entry": "aws-ci.yml",
+    "inputs": [
+     "called from job aws-ci of ci.yml"
+    ]
+   },
+   "stages": [
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 0,
+     "via": "ci.yml",
+     "run": "own"
+    }
+   ]
+  },
+  {
+   "id": "gov-repo",
+   "group": "Governance failures",
+   "title": "repo-name tag is wrong",
+   "desc": "A pull request to develop or main breaks this rule. The next governance checks of the job do not run.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "when code also changed, the own AWS CI run starts too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "outcome": "failed",
+     "failAt": 1,
+     "note": "A literal repo-name differs from the repository name; the log gives file and line."
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "ci"
+    }
+   ]
+  },
+  {
+   "id": "gov-trace",
+   "group": "Governance failures",
+   "title": "Shell tracing found",
+   "desc": "A pull request to develop or main breaks this rule. The next governance checks of the job do not run.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "when code also changed, the own AWS CI run starts too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "A script uses shell tracing. The step sends its error lines into grep -q, so the log does not name the file."
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "ci"
+    }
+   ]
+  },
+  {
+   "id": "gov-ids",
+   "group": "Governance failures",
+   "title": "Account id, ARN or email found",
+   "desc": "A pull request to develop or main breaks this rule. The next governance checks of the job do not run.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "when code also changed, the own AWS CI run starts too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "File and line are reported, not the value."
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "ci"
+    }
+   ]
+  },
+  {
+   "id": "gov-tracked",
+   "group": "Governance failures",
+   "title": "Local folder is tracked",
+   "desc": "A pull request to develop or main breaks this rule. The next governance checks of the job do not run.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "when code also changed, the own AWS CI run starts too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "outcome": "failed",
+     "failAt": 4,
+     "note": "specs, a related-docs folder or an ignored file is in git."
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "ci"
+    }
+   ]
+  },
+  {
+   "id": "gov-pins",
+   "group": "Governance failures",
+   "title": "Action unpinned or risky trigger",
+   "desc": "A pull request to develop or main breaks this rule. The next governance checks of the job do not run.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "when code also changed, the own AWS CI run starts too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "outcome": "failed",
+     "failAt": 5,
+     "note": "An action is not pinned by SHA, or a CI file uses an environment, a secret, an OIDC token or a risky trigger."
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "ci"
+    }
+   ]
+  },
+  {
+   "id": "core-inst",
+   "group": "Python gate failures",
+   "title": "core: install fails",
+   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ],
+     "outcome": "failed",
+     "failAt": 1,
+     "note": "A package is missing from the lock or its hash differs."
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "id": "core-ruff",
+   "group": "Python gate failures",
+   "title": "core: Ruff fails",
+   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ],
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "Lint finding or unformatted file."
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "id": "core-mypy",
+   "group": "Python gate failures",
+   "title": "core: mypy fails",
+   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ],
+     "outcome": "failed",
+     "failAt": 4,
+     "note": "A type error in strict mode."
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "id": "core-layer",
+   "group": "Python gate failures",
+   "title": "core: layer contract broken",
+   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ],
+     "outcome": "failed",
+     "failAt": 5,
+     "note": "A module imports against the layers."
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "id": "core-test",
+   "group": "Python gate failures",
+   "title": "core: tests or 85 % coverage fail",
+   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ],
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "A test fails or coverage is under 85 %."
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "id": "core-cov",
+   "group": "Python gate failures",
+   "title": "core: 100 % coverage not reached",
+   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ],
+     "outcome": "failed",
+     "failAt": 7,
+     "note": "Domain or use cases are not fully covered, although the 85 % gate passed."
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "id": "aws-inst",
+   "group": "Python gate failures",
+   "title": "aws: install fails",
+   "desc": "The aws project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so core continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ]
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ],
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "A package is missing from the lock, its hash differs, or the dev extra conflicts."
+    }
+   ]
+  },
+  {
+   "id": "aws-ruff",
+   "group": "Python gate failures",
+   "title": "aws: Ruff fails",
+   "desc": "The aws project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so core continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ]
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ],
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "Lint finding or unformatted file."
+    }
+   ]
+  },
+  {
+   "id": "aws-mypy",
+   "group": "Python gate failures",
+   "title": "aws: mypy fails",
+   "desc": "The aws project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so core continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ]
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ],
+     "outcome": "failed",
+     "failAt": 4,
+     "note": "A type error in strict mode."
+    }
+   ]
+  },
+  {
+   "id": "aws-layer",
+   "group": "Python gate failures",
+   "title": "aws: layer contract broken",
+   "desc": "The aws project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so core continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ]
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ],
+     "outcome": "failed",
+     "failAt": 5,
+     "note": "For example an adapter imports the worker, or the token libraries are used outside the verifier."
+    }
+   ]
+  },
+  {
+   "id": "aws-test",
+   "group": "Python gate failures",
+   "title": "aws: tests or 85 % coverage fail",
+   "desc": "The aws project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so core continues.",
+   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "changes in core/** or aws/**",
+     "the own AWS CI run fails the same way (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "core",
+     "stage": "py",
+     "lane": 1,
+     "via": "ci.yml",
+     "run": "core",
+     "name": "Python gate (core)",
+     "skip": [
+      2
+     ]
+    },
+    {
+     "id": "aws",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "aws",
+     "name": "Python gate (aws)",
+     "skip": [
+      1,
+      7
+     ],
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "A test of calculator_aws or natswitch fails, or coverage is under 85 %."
+    }
+   ]
+  },
+  {
+   "id": "crs-pr-dev",
+   "group": "Custom rules scan",
+   "title": "PR to develop, dev controls pass",
+   "desc": "A pull request targets develop, so the target branch maps to dev and only the dev controls run.",
+   "result": "Green. A local run of the same scan on the develop tree (2026-12-02, Checkov 3.4.12, rules v1.2.1) gave PASSED 2, FAILED 0. Merging is blocked by this run only if it is made a required status check (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop",
+    "ref": "base: develop",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: dev",
+     "controls SC-AWS-S3-001, SC-AWS-S3-003",
+     "CI and AWS CI run beside it (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "note": "Target branch develop -> dev. Two custom controls run on aws/ and both pass."
+    }
+   ]
+  },
+  {
+   "id": "crs-push-main",
+   "group": "Custom rules scan",
+   "title": "Push to main, prod controls pass",
+   "desc": "A push to main, for example the merge of a release pull request. The pushed branch maps to prod.",
+   "result": "Green. A local run of the same scan on the develop tree (2026-12-02) with the prod controls gave PASSED 4, FAILED 0. Nothing is deployed.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or merge to main",
+    "ref": "main",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: prod",
+     "controls SC-AWS-S3-001 to SC-AWS-S3-004",
+     "AWS CI runs beside it if code changed (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "note": "Pushed branch main -> prod. Four custom controls run on aws/ and all pass."
+    }
+   ]
+  },
+  {
+   "id": "crs-other",
+   "group": "Custom rules scan",
+   "title": "Push or PR to another branch",
+   "desc": "The triggers list only develop and main.",
+   "result": "The scan does not start. The fallback of the scan tool (unmapped branch -> dev with a notice) is never reached from this repository.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or PR to another branch",
+    "ref": "any other branch",
+    "entry": "custom-rules-scan.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    }
+   ]
+  },
+  {
+   "id": "crs-failed",
+   "group": "Custom rules scan",
+   "title": "Control fails, no exception",
+   "desc": "A change to aws/ breaks a custom control, for example a prod-only control on a pull request to main. Deduced from the workflow and the scan tool of the rules repository, not observed in a run.",
+   "result": "Red. The job summary lists the blocking control and resource address. Fix the template or request a central exception in the rules repository.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to main",
+    "ref": "base: main",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: prod",
+     "one S3 bucket breaks a control"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "FAILED 1 and no exception for this repository, branch, control and resource: the job fails."
+    }
+   ]
+  },
+  {
+   "id": "crs-skip",
+   "group": "Custom rules scan",
+   "title": "Inline skip is rejected",
+   "desc": "A template adds a Metadata checkov skip for a custom control instead of fixing it. Deduced from the workflow and the scan tool of the rules repository, not observed in a run.",
+   "result": "Red. The result is REJECTED-SKIP, which blocks like a failure. Only a central exception can accept it.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop",
+    "ref": "base: develop",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: dev",
+     "inline skip of SC-AWS-S3-001"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "Checkov reports the control as skipped; the scan tool counts it as REJECTED-SKIP and blocks."
+    }
+   ]
+  },
+  {
+   "id": "crs-excepted",
+   "group": "Custom rules scan",
+   "title": "Failure with a valid exception",
+   "desc": "A failure matches an unexpired entry of exceptions.yaml at the rules commit this repository pins. Release v1.2.1 has no exceptions, so this needs a new rules release and an update of RULES_COMMIT here. Deduced from the workflow and the scan tool of the rules repository, not observed in a run.",
+   "result": "Green. The summary shows the result as EXCEPTED with its reason and expiry date.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop",
+    "ref": "base: develop",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: dev",
+     "exception: repo, branch, control (and resource)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "note": "FAILED becomes EXCEPTED, so nothing blocks."
+    }
+   ]
+  },
+  {
+   "id": "crs-expired",
+   "group": "Custom rules scan",
+   "title": "Exception expired",
+   "desc": "The same failure after the expiry date of its exception; the pin did not change. Deduced from the workflow and the scan tool of the rules repository, not observed in a run.",
+   "result": "Red again. The blocking row carries a note with the expiry date. Renew the exception or fix the code.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or merge to develop",
+    "ref": "develop",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "environment: dev",
+     "exception past its expiry date"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "An expired exception no longer applies, so the failure blocks."
+    }
+   ]
+  },
+  {
+   "id": "crs-token",
+   "group": "Custom rules scan",
+   "title": "Read token missing",
+   "desc": "The secret CHECKOV_RULES_READ_TOKEN is not set, expired or cannot read the rules repository. Pull requests from forks (this repository is public) receive no secrets, and pull requests opened by Dependabot only receive Dependabot secrets, so both land here unless the token is also stored as a Dependabot secret. Deduced from the workflow, not observed in a run.",
+   "result": "Red before any control runs. Store a read-only token for the rules repository as the secret.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "secret empty or without read access",
+     "fork or Dependabot pull request"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "failed",
+     "failAt": 1,
+     "note": "The checkout of the private rules repository fails; the scan never starts."
+    }
+   ]
+  },
+  {
+   "id": "crs-parse",
+   "group": "Custom rules scan",
+   "title": "A file cannot be parsed",
+   "desc": "A template under aws/ is broken so that Checkov cannot read it. Deduced from the workflow and the scan tool of the rules repository, not observed in a run.",
+   "result": "Red with an error, not green: the scan fails closed so an unreadable file cannot hide a failure.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "broken template under aws/"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "outcome": "failed",
+     "failAt": 5,
+     "note": "Checkov output cannot be used, so the scan stops with an error."
+    }
+   ]
+  }
+ ]
+}

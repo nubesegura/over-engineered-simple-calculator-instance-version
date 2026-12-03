@@ -187,7 +187,7 @@ right = (
     "[13] After 3 failed receives a message moves to the history DLQ (alarm). Undelivered events go to the events DLQ.<br>"
     "[14] Rule internal-errors sends InternalErrorOccurred to the alerts topic; alarms and filtered default-bus rules<br>"
     "publish there too. [15] The topic emails the support address (confirmed subscription).<br>"
-    "[16] PLANNED: a deploy workflow (only the CI gates ci.yml and aws-ci.yml exist) deploys through OIDC<br>"
+    "[16] PLANNED: a deploy workflow (only the CI workflows ci.yml, aws-ci.yml and custom-rules-scan.yml exist) deploys through OIDC<br>"
     "(dev: NAT switch on first) and uploads the bundle. Nothing is deployed yet.<br><br>"
     "<b>Notes</b><br>"
     "Security groups: ALB in 443 from anywhere, out 8443 to instances; instances in 8443 from the ALB only, out 443.<br>"

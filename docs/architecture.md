@@ -11,6 +11,7 @@ inventory below describes the three stacks as built and keeps the root stack as 
 (AWS components) and `docs/architect_layers.drawio` (layers), with PNG exports next to them. Decisions: `docs/adr/`.
 Scenario animation (open in a browser; works offline): [architecture-scenarios.html](architecture-scenarios.html).
 GitHub Actions pipelines (open in a browser; works offline): [workflows-flow-animation.html](workflows-flow-animation.html).
+Custom rules scan (`.github/workflows/custom-rules-scan.yml`): a separate workflow on pushes and pull requests to develop and main that checks out the private organization custom Checkov rules at a pinned commit (v1.2.1) and scans `aws/` with the controls of the target environment (develop = dev, main = prod); no other workflow depends on it.
 
 ## Resource inventory
 
