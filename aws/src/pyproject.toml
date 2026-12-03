@@ -8,8 +8,8 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = [
-    "boto3==1.44.2",
-    "botocore==1.44.2",
+    "boto3==1.44.15",
+    "botocore==1.44.15",
     "moto[autoscaling,dynamodb,ec2,events,sqs]==5.2.5",
     "httpx==0.28.1",
     "pyjwt==2.15.1",
