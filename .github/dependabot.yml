@@ -21,6 +21,15 @@ updates:
       dev-tools:
         patterns: ["pytest*", "ruff", "mypy", "import-linter", "moto*"]
 
+  # Diagram builders and their tests: pinned dev tools (scripts/requirements-dev.txt).
+  - package-ecosystem: pip
+    directory: /scripts
+    schedule:
+      interval: weekly
+    groups:
+      dev-tools:
+        patterns: ["pytest*", "ruff", "PyYAML"]
+
   # Actions are pinned by commit SHA: Dependabot bumps the SHA and the version comment.
   - package-ecosystem: github-actions
     directory: /

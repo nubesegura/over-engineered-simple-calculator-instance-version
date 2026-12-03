@@ -1,10 +1,10 @@
-target-version = "py313"
+target-version = "py314"
 line-length = 100
 extend-exclude = [".venv"]
 src = [".", "natswitch", "../../core/calculator_core/src"]
 
 [lint]
-select = ["E", "F", "I", "B", "UP", "S", "BLE", "SIM"]
+select = ["E", "F", "W", "I", "N", "B", "UP", "S", "BLE", "SIM"]
 
 [lint.isort]
 known-first-party = ["calculator_aws", "calculator_core", "tests"]

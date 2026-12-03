@@ -1,7 +1,7 @@
 [project]
 name = "calculator-aws-src"
 version = "0.0.0"
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 # Runtime dependencies are NOT declared here: the only source of truth is requirements.txt
 # (pinned with hashes). The natswitch function uses the boto3 of the Lambda runtime.
 dependencies = []

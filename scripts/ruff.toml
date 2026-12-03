@@ -1,0 +1,21 @@
+# Ruff configuration of the repository scripts (diagram builders and their tests).
+line-length = 100
+target-version = "py314"
+# drawio_lib.py is a vendored copy of the draw.io builder library: kept byte-identical to it.
+extend-exclude = [".venv", "diagrams/drawio_lib.py"]
+
+[lint]
+select = ["E", "F", "W", "I", "N", "B", "S", "UP", "SIM"]
+
+[lint.per-file-ignores]
+"diagrams/architect_*.py" = [
+    "E501",  # diagram labels and legend lines are long literal text, kept on one line per sentence
+    "N802",  # X, CX, LT and BY are short geometry helpers named after the axis they compute
+    "N816",  # yA is a geometry constant of the layers grid, named like the helpers
+]
+"tests/**" = [
+    "S101",  # pytest uses plain asserts
+    # test_diagrams.py runs each builder in a child interpreter (sys.executable) with a fixed
+    # argument list from its own table and no shell: S603 is a false positive there.
+    "S603",
+]

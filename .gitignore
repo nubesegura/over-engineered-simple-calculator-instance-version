@@ -1,6 +1,9 @@
 # Local working folders (never versioned)
 specs/
 ai-related-docs/
+CLAUDE.md
+CLAUDE.local.md
+.github/workflows-local/
 
 # Editor configuration
 .vscode/

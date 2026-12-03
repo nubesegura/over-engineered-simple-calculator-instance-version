@@ -1,0 +1,6 @@
+# Configuration of the repository scripts (diagram builders and their tests). Ruff: ruff.toml.
+# mypy is not configured yet: the draw.io builders and the vendored drawio_lib.py are not typed.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

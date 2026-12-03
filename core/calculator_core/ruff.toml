@@ -1,0 +1,16 @@
+line-length = 100
+target-version = "py314"
+extend-exclude = [".venv"]
+
+[lint]
+select = ["E", "F", "W", "I", "N", "B", "S", "UP", "SIM"]
+
+[lint.per-file-ignores]
+"tests/**" = [
+    "S101",  # pytest uses plain asserts
+    "S105",  # fake token and claim values
+    "S106",
+]
+
+[lint.isort]
+known-first-party = ["calculator_core", "tests"]
