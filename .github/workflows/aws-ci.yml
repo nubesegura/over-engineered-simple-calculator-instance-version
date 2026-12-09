@@ -2,6 +2,7 @@ name: AWS CI
 
 # Quality gate of the AWS root: the Python code of core/calculator_core and aws/src (calculator_aws
 # and natswitch), plus (task 9.2, added later as a second job) the infrastructure templates.
+# Runs on pushes to develop and main, and on pull requests only through the call from ci.yml.
 # Runs the same commands as the local development loop. No environment and no secrets (S-01, S-02).
 on:
   push:
@@ -12,24 +13,10 @@ on:
       - 'core/**'
       - 'aws/**'
       - '.github/workflows/aws-ci.yml'
-  pull_request:
-    paths:
-      - 'core/**'
-      - 'aws/**'
-      - '.github/workflows/aws-ci.yml'
   workflow_call:
 
 permissions:
   contents: read
-
-# A direct pull request run shares one group per ref, so a newer push to the PR cancels the older
-# run. Every other run (push, or a call through workflow_call, where github.workflow is the caller's
-# name) gets its own group from the run id: a direct run never waits for, replaces or cancels it; a
-# called run still ends when its caller run is canceled. No pending push is dropped. The literal
-# workflow name below must follow a rename of this file's `name:`; if not, PR runs stop cancelling.
-concurrency:
-  group: ${{ github.workflow == 'AWS CI' && github.event_name == 'pull_request' && format('aws-ci-pr-{0}', github.ref) || format('aws-ci-run-{0}-{1}', github.workflow, github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   PYTHON_VERSION: "3.14"

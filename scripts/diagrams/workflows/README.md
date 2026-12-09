@@ -2,8 +2,8 @@
 
 Sources of `docs/workflows-flow-animation.html`, the offline page that shows every GitHub Actions workflow of this
 repository as release pipelines (jobs, steps and every scenario the YAML supports: pull requests, a pull request run
-canceled by a newer commit, pushes, calls, governance, Python gate and docs failures, and the custom rules scan with its
-pass, block and error cases).
+canceled by a newer commit, Dependabot pull requests, pushes, calls, governance, Python gate and docs failures, and the
+custom rules scan and the security scan with their pass, block and error cases).
 
 | File | What it holds |
 |---|---|

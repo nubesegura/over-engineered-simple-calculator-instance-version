@@ -1,8 +1,8 @@
 {
  "title": "Instance version: GitHub Actions pipelines",
- "subtitle": "Three workflows are in the repository: the quality gates ci.yml and aws-ci.yml, and the separate custom rules scan. The deploy and destroy workflows are planned and not in the repository yet, so nothing is deployed.",
- "asOf": "2026-12-03",
- "source": ".github/workflows/ci.yml, aws-ci.yml and custom-rules-scan.yml (working tree based on develop)",
+ "subtitle": "Four workflows are in the repository: the quality gates ci.yml and aws-ci.yml, the custom rules scan and the security scan. The deploy and destroy workflows are planned and not in the repository yet, so nothing is deployed.",
+ "asOf": "2026-12-09",
+ "source": ".github/workflows/ci.yml, aws-ci.yml, custom-rules-scan.yml and security-scan.yml, with the helper code of .github/security-scan/ (working tree based on develop)",
  "files": {
   "ci.yml": {
    "role": "Top-level gate of a pull request: governance checks, the docs check of the diagram builders and the Python gate of aws-ci.yml. A newer commit on the same pull request cancels the older run. A called run has its own unique concurrency group, so a direct run of ci.yml never cancels it; it still ends when its caller run is canceled. Accepts workflow_call so the planned deploy workflows can use it as a gate.",
@@ -12,18 +12,26 @@
    ]
   },
   "aws-ci.yml": {
-   "role": "Python quality gate of core/calculator_core and aws/src. A newer commit on the same pull request cancels the older direct run. Push runs and runs called by ci.yml have their own unique concurrency group, so a direct run never cancels them; a called run still ends when its ci.yml run is canceled.",
+   "role": "Python quality gate of core/calculator_core and aws/src. Pull requests reach it only through the call from ci.yml, so it runs once per pull request. A called run ends when its ci.yml run is canceled; push runs have no concurrency group, so none cancels another.",
    "triggers": [
     "push to develop or main (core/**, aws/** or the file itself)",
-    "pull request to any branch (same paths)",
     "workflow_call from ci.yml"
    ]
   },
   "custom-rules-scan.yml": {
    "role": "Separate gate: checks out the private rules repository nubesegura-checkov-custom-rules at a pinned commit (v1.2.1) and runs its scan tool with only the custom Checkov controls of the target environment on aws/. A local job, because a public repository cannot call a reusable workflow of a private one. No other workflow depends on it; it blocks a merge only if it is made a required status check.",
    "triggers": [
-    "push to develop or main (no paths filter)",
-    "pull request to develop or main (no paths filter)"
+    "push to develop or main (no paths filter; always scans)",
+    "pull request to develop or main (no paths filter; the job is skipped when Dependabot opened it)"
+   ]
+  },
+  "security-scan.yml": {
+   "role": "Security scan of the dependencies and the git history: template drift, pip-audit, Snyk Open Source, gitleaks and the Dependabot coverage check, as five parallel jobs. Generated from the template of the rules repository. No other workflow depends on it; it blocks a merge only if its jobs are made required status checks. A newer commit on the same pull request cancels the older run.",
+   "triggers": [
+    "pull request to develop or main",
+    "push to develop or main",
+    "weekly schedule (Monday 06:00 UTC, on the default branch)",
+    "manual (no inputs)"
    ]
   }
  },
@@ -244,24 +252,189 @@
      "do": "Same step: writes the job summary (PASSED, FAILED, EXCEPTED, REJECTED-SKIP) and fails on any FAILED or REJECTED-SKIP without a valid exception in exceptions.yaml of the pinned rules commit."
     }
    ]
+  },
+  "ss_drift": {
+   "file": "security-scan.yml",
+   "job": "drift",
+   "name": "Template drift",
+   "meta": "ubuntu-latest, 10 min, Python 3.14; rules nubesegura-checkov-custom-rules at commit f38eca9; secret CHECKOV_RULES_READ_TOKEN",
+   "summary": "Checks that the generated security scan files equal the output of the shared template at the pinned commit.",
+   "tasks": [
+    {
+     "t": "Check the rules token",
+     "do": "Token present: continue. Missing on a pull request (Dependabot or fork): a warning in the log and the job summary, the next steps are skipped and the job passes. Missing on a push, the schedule or a manual run: the job fails.",
+     "steps": [
+      "Check that the rules token is available"
+     ]
+    },
+    {
+     "t": "Check out both repositories",
+     "do": "This repository, and the private rules repository at the commit in RULES_COMMIT with the read token.",
+     "steps": [
+      "Check out the repository",
+      "Check out the rules at the pinned commit"
+     ],
+     "if": "the rules token is available"
+    },
+    {
+     "t": "Set up Python and generator",
+     "do": "Python 3.14 and the hash-pinned dependencies of the template generator.",
+     "steps": [
+      "Set up Python",
+      "Install the generator dependencies"
+     ],
+     "if": "the rules token is available"
+    },
+    {
+     "t": "Compare with the template",
+     "do": "generate --check lists the generated files that do not match the template; any difference fails the job.",
+     "steps": [
+      "Compare this copy with the template output"
+     ],
+     "if": "the rules token is available"
+    }
+   ]
+  },
+  "ss_pip": {
+   "file": "security-scan.yml",
+   "job": "pip-audit",
+   "name": "pip-audit",
+   "meta": "ubuntu-latest, 30 min, Python 3.14, no secrets",
+   "summary": "Looks for known vulnerabilities in the 4 dependency manifests (aws/src, aws/src/natswitch, core/calculator_core and scripts).",
+   "tasks": [
+    {
+     "t": "Check out and set up Python",
+     "do": "Checks out without keeping the token and installs Python 3.14.",
+     "steps": [
+      "Check out the repository",
+      "Set up Python"
+     ]
+    },
+    {
+     "t": "Install the scan tools",
+     "do": "pip install --require-hashes of .github/security-scan/requirements-scan.txt (pip-audit, PyYAML and what they need).",
+     "steps": [
+      "Install the scan tools"
+     ]
+    },
+    {
+     "t": "Audit every manifest",
+     "do": "pip-audit on each manifest. Any known vulnerability that is not in pip-audit-ignore.yaml (empty now; an entry needs a reason and expires within 90 days), an invalid entry or an audit that cannot finish fails the job.",
+     "steps": [
+      "Audit every dependency manifest"
+     ]
+    }
+   ]
+  },
+  "ss_snyk": {
+   "file": "security-scan.yml",
+   "job": "snyk",
+   "name": "Snyk Open Source",
+   "meta": "ubuntu-latest, 45 min, Python 3.14; public repository: runs on every event; secret SNYK_TOKEN (not set yet)",
+   "summary": "Tests the 4 dependency manifests with Snyk. Without SNYK_TOKEN it only warns and passes.",
+   "tasks": [
+    {
+     "t": "Check out and set up Python",
+     "do": "Checks out the full history without keeping the token and installs Python 3.14.",
+     "steps": [
+      "Check out the repository",
+      "Set up Python"
+     ]
+    },
+    {
+     "t": "Install the scan tools",
+     "do": "pip install --require-hashes of .github/security-scan/requirements-scan.txt (pip-audit, PyYAML and what they need).",
+     "steps": [
+      "Install the scan tools"
+     ]
+    },
+    {
+     "t": "Test every manifest",
+     "do": "No SNYK_TOKEN: a warning, and the job passes. With it: downloads the pinned Snyk CLI (SHA-256 checked), installs each manifest in a throwaway environment and tests it. High, critical or unknown severity, or an unexpected error, fails the job; medium and low are only listed; a rejected token or a used-up quota only warns.",
+     "steps": [
+      "Test every dependency manifest"
+     ]
+    }
+   ]
+  },
+  "ss_gitleaks": {
+   "file": "security-scan.yml",
+   "job": "gitleaks",
+   "name": "gitleaks",
+   "meta": "ubuntu-latest, 20 min, Python 3.14, no secrets",
+   "summary": "Looks for secrets in the commits of the event; values are redacted.",
+   "tasks": [
+    {
+     "t": "Check out the full history",
+     "do": "Checks out every commit without keeping the token and installs Python 3.14.",
+     "steps": [
+      "Check out the repository with its full history",
+      "Set up Python"
+     ]
+    },
+    {
+     "t": "Install the scan tools",
+     "do": "pip install --require-hashes of .github/security-scan/requirements-scan.txt (pip-audit, PyYAML and what they need).",
+     "steps": [
+      "Install the scan tools"
+     ]
+    },
+    {
+     "t": "Scan the commits",
+     "do": "Runs the pinned gitleaks. Pull request: the commits from base to head. Push: before..after (full history for a new branch). Schedule and manual run: full history. Reports file, line, commit and rule, never the value; any finding fails the job.",
+     "steps": [
+      "Scan the commits of this event"
+     ]
+    }
+   ]
+  },
+  "ss_dep": {
+   "file": "security-scan.yml",
+   "job": "dependabot-coverage",
+   "name": "Dependabot coverage",
+   "meta": "ubuntu-latest, 10 min, Python 3.14, no secrets",
+   "summary": "Checks that .github/dependabot.yml follows the family rules and covers every folder with a manifest.",
+   "tasks": [
+    {
+     "t": "Check out and set up Python",
+     "do": "Checks out without keeping the token and installs Python 3.14.",
+     "steps": [
+      "Check out the repository",
+      "Set up Python"
+     ]
+    },
+    {
+     "t": "Install the scan tools",
+     "do": "pip install --require-hashes of .github/security-scan/requirements-scan.txt (pip-audit, PyYAML and what they need).",
+     "steps": [
+      "Install the scan tools"
+     ]
+    },
+    {
+     "t": "Check the Dependabot file",
+     "do": "Every manifest folder is covered, every configured folder exists, and the file follows the family rules: one weekly group, one entry per ecosystem, limit 1, a security updates group and the prefix deps.",
+     "steps": [
+      "Check the Dependabot configuration"
+     ]
+    }
+   ]
   }
  },
  "scenarios": [
   {
    "id": "pr-code",
    "group": "Pull requests",
-   "title": "PR to develop or main, code changed",
-   "desc": "The pull request changes core/**, aws/** or aws-ci.yml.",
-   "result": "Three runs, all green: CI (governance, docs and Python gate), AWS CI (the Python gate again) and the custom rules scan. Merge is manual.",
+   "title": "PR to develop or main, all green",
+   "desc": "Any pull request to develop or main, whatever files it changes: no workflow has a paths filter on pull requests.",
+   "result": "Three runs, all green: CI (governance, docs and the Python gate, which runs once), the custom rules scan and the security scan. Snyk only warns while SNYK_TOKEN is not set. Merge is manual.",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "changes in core/**, aws/** or aws-ci.yml",
-     "aws-ci.yml starts on its own too",
-     "custom-rules-scan.yml starts on its own too"
+     "custom-rules-scan.yml starts on its own too",
+     "security-scan.yml starts on its own too"
     ]
    },
    "stages": [
@@ -274,61 +447,6 @@
      "id": "docs",
      "stage": "docs",
      "lane": 1
-    },
-    {
-     "id": "py1",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "ci",
-     "name": "Python gate via ci.yml"
-    },
-    {
-     "id": "py2",
-     "stage": "py",
-     "lane": 3,
-     "via": "aws-ci.yml",
-     "run": "own",
-     "name": "Python gate, own run",
-     "note": "aws-ci.yml also starts by itself because its paths changed, so the same gate runs twice."
-    },
-    {
-     "id": "scan",
-     "stage": "scan",
-     "lane": 4,
-     "run": "scan",
-     "name": "Custom rules scan, own run",
-     "note": "The custom rules scan also starts: it has its own trigger and no paths filter. Environment dev for develop, prod for main."
-    }
-   ]
-  },
-  {
-   "id": "pr-docs",
-   "group": "Pull requests",
-   "title": "PR to develop or main, docs only",
-   "desc": "No file of core/**, aws/** or aws-ci.yml changed.",
-   "result": "Two runs: CI (ci.yml has no path filter, so the docs job and the Python gate still run through it) and the custom rules scan. The separate AWS CI run does not start.",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "only docs or other files changed",
-     "custom-rules-scan.yml starts on its own too"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1,
-     "note": "The docs job runs on every CI run: ci.yml has no paths filter."
     },
     {
      "id": "py1",
@@ -342,77 +460,52 @@
      "stage": "scan",
      "lane": 3,
      "run": "scan",
-     "name": "Custom rules scan, own run",
-     "note": "The custom rules scan also starts: it has no paths filter. Environment dev for develop, prod for main."
-    }
-   ]
-  },
-  {
-   "id": "pr-other-code",
-   "group": "Pull requests",
-   "title": "PR to another branch, code changed",
-   "desc": "The base branch is not develop or main. aws-ci.yml has no branch filter on pull requests.",
-   "result": "Only AWS CI runs. Governance is not checked.",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to another branch",
-    "ref": "base: any other branch",
-    "entry": "aws-ci.yml",
-    "inputs": [
-     "changes in core/**, aws/** or aws-ci.yml"
-    ]
-   },
-   "stages": [
+     "name": "Custom rules scan",
+     "note": "Environment dev for develop, prod for main."
+    },
     {
-     "id": "py",
-     "stage": "py",
-     "lane": 0,
-     "via": "aws-ci.yml",
-     "run": "own"
-    }
-   ]
-  },
-  {
-   "id": "pr-other-docs",
-   "group": "Pull requests",
-   "title": "PR to another branch, docs only",
-   "desc": "The base branch is not develop or main, and no filtered path changed.",
-   "result": "No workflow run is created. The box is grey to show what does not run.",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to another branch",
-    "ref": "base: any other branch",
-    "entry": "aws-ci.yml",
-    "inputs": [
-     "only docs or other files changed"
-    ]
-   },
-   "stages": [
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 4
+    },
     {
-     "id": "py",
-     "stage": "py",
-     "lane": 0,
-     "via": "aws-ci.yml",
-     "run": "own",
-     "outcome": "skipped",
-     "note": "No filter matches, so nothing starts."
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 5
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 6,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 7
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 8
     }
    ]
   },
   {
-   "id": "pr-workflow",
+   "id": "pr-dependabot",
    "group": "Pull requests",
-   "title": "PR that edits only aws-ci.yml",
-   "desc": "The path filter includes the workflow file itself, so its own changes are tested.",
-   "result": "Same three runs as a code change.",
+   "title": "PR opened by Dependabot",
+   "desc": "The weekly Dependabot pull request. Its runs receive no repository secret. Deduced from the workflows, not observed in a run.",
+   "result": "Green when the new versions pass CI and the scans. The custom rules scan is skipped and the drift check only warns; both run again on the push to develop after the merge.",
    "trigger": {
     "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
+    "title": "Pull request from Dependabot",
+    "ref": "base: develop",
     "entry": "ci.yml",
     "inputs": [
-     "only .github/workflows/aws-ci.yml changed",
-     "custom-rules-scan.yml starts on its own too"
+     "no repository secrets in these runs",
+     "custom-rules-scan.yml starts on its own too",
+     "security-scan.yml starts on its own too"
     ]
    },
    "stages": [
@@ -431,25 +524,87 @@
      "stage": "py",
      "lane": 2,
      "via": "ci.yml",
-     "run": "ci",
-     "name": "Python gate via ci.yml"
-    },
-    {
-     "id": "py2",
-     "stage": "py",
-     "lane": 3,
-     "via": "aws-ci.yml",
-     "run": "own",
-     "name": "Python gate, own run",
-     "note": "aws-ci.yml also starts by itself because its paths changed, so the same gate runs twice."
+     "run": "ci"
     },
     {
      "id": "scan",
      "stage": "scan",
-     "lane": 4,
+     "lane": 3,
      "run": "scan",
-     "name": "Custom rules scan, own run",
-     "note": "The custom rules scan also starts: it has no paths filter. Environment dev for develop, prod for main."
+     "name": "Custom rules scan",
+     "note": "Skipped: Dependabot opened the pull request.",
+     "outcome": "skipped"
+    },
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 4,
+     "skip": [
+      1,
+      2,
+      3
+     ],
+     "note": "The rules token is not available: the job warns, skips its check and passes."
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 5
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 6,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 7
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 8
+    }
+   ]
+  },
+  {
+   "id": "pr-other",
+   "group": "Pull requests",
+   "title": "PR to another branch",
+   "desc": "The base branch is not develop or main. Every pull request trigger lists only develop and main.",
+   "result": "No workflow run is created, so nothing is checked. The boxes are grey to show what does not run.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to another branch",
+    "ref": "base: any other branch",
+    "entry": "ci.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 1,
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "py1",
+     "stage": "py",
+     "lane": 2,
+     "via": "ci.yml",
+     "run": "ci",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
     }
    ]
   },
@@ -457,15 +612,14 @@
    "id": "pr-update",
    "group": "Pull requests",
    "title": "New commit while checks still run",
-   "desc": "A new commit is pushed to an open pull request to develop or main while CI and AWS CI of the previous commit still run.",
-   "result": "The runs of the older commit are canceled (one concurrency group per pull request ref, cancel-in-progress on pull_request) and new runs start for the new commit, as in 'PR to develop or main, code changed'. The custom rules scan has no concurrency setting, so its older run still finishes.",
+   "desc": "A new commit is pushed to an open pull request to develop or main while the checks of the previous commit still run.",
+   "result": "The CI and security scan runs of the older commit are canceled (each has one concurrency group per pull request, with cancel-in-progress) and new runs start for the new commit, as in 'PR to develop or main, all green'. The custom rules scan has no concurrency setting, so its older run still finishes.",
    "trigger": {
     "type": "pr",
     "title": "New commit on an open pull request",
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "changes in core/**, aws/** or aws-ci.yml",
      "the runs of the new commit are not drawn"
     ]
    },
@@ -488,27 +642,46 @@
      "lane": 2,
      "via": "ci.yml",
      "run": "ci",
-     "name": "Python gate via ci.yml",
      "outcome": "canceled",
      "note": "Canceled with the CI run that calls it."
     },
     {
-     "id": "py2",
-     "stage": "py",
-     "lane": 3,
-     "via": "aws-ci.yml",
-     "run": "own",
-     "name": "Python gate, own run",
-     "outcome": "canceled",
-     "note": "The direct AWS CI run has its own group per pull request ref and is canceled too."
-    },
-    {
      "id": "scan",
      "stage": "scan",
-     "lane": 4,
+     "lane": 3,
      "run": "scan",
-     "name": "Custom rules scan, own run",
+     "name": "Custom rules scan",
      "note": "No concurrency setting in custom-rules-scan.yml: the older scan still finishes."
+    },
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 4,
+     "outcome": "canceled"
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 5,
+     "outcome": "canceled"
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 6,
+     "outcome": "canceled"
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 7,
+     "outcome": "canceled"
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 8,
+     "outcome": "canceled"
     }
    ]
   },
@@ -517,7 +690,7 @@
    "group": "Pushes",
    "title": "Push to develop or main, code changed",
    "desc": "Includes the push made by merging a pull request.",
-   "result": "AWS CI and the custom rules scan run. Governance runs on pull requests only. Nothing is deployed: the deploy workflows are planned, not in the repository yet.",
+   "result": "AWS CI, the custom rules scan and the security scan run. Governance runs on pull requests only. Nothing is deployed: the deploy workflows are planned, not in the repository yet.",
    "trigger": {
     "type": "push",
     "title": "Push or merge",
@@ -525,7 +698,8 @@
     "entry": "aws-ci.yml",
     "inputs": [
      "changes in core/**, aws/** or aws-ci.yml",
-     "custom-rules-scan.yml starts on its own too"
+     "custom-rules-scan.yml starts on its own too",
+     "security-scan.yml starts on its own too"
     ]
    },
    "stages": [
@@ -541,8 +715,35 @@
      "stage": "scan",
      "lane": 1,
      "run": "scan",
-     "name": "Custom rules scan, own run",
-     "note": "The custom rules scan also starts on the push. Environment dev for develop, prod for main."
+     "name": "Custom rules scan",
+     "note": "Always runs on a push. Environment dev for develop, prod for main."
+    },
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 2
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 3
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 4,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 5,
+     "note": "Scans the commits of the push."
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 6
     }
    ]
   },
@@ -551,7 +752,7 @@
    "group": "Pushes",
    "title": "Push to develop or main, docs only",
    "desc": "No filtered path changed.",
-   "result": "AWS CI does not start (grey box); only the custom rules scan runs.",
+   "result": "AWS CI does not start (grey box); the custom rules scan and the security scan run.",
    "trigger": {
     "type": "push",
     "title": "Push or merge",
@@ -559,7 +760,8 @@
     "entry": "aws-ci.yml",
     "inputs": [
      "only docs or other files changed",
-     "custom-rules-scan.yml starts on its own too"
+     "custom-rules-scan.yml starts on its own too",
+     "security-scan.yml starts on its own too"
     ]
    },
    "stages": [
@@ -577,8 +779,35 @@
      "stage": "scan",
      "lane": 1,
      "run": "scan",
-     "name": "Custom rules scan, own run",
-     "note": "The custom rules scan has no paths filter, so it runs even when only docs changed. Environment dev for develop, prod for main."
+     "name": "Custom rules scan",
+     "note": "No paths filter, so it runs even when only docs changed. Environment dev for develop, prod for main."
+    },
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 2
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 3
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 4,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 5,
+     "note": "Scans the commits of the push."
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 6
     }
    ]
   },
@@ -678,7 +907,7 @@
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "when code also changed, the own AWS CI run starts too (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -716,7 +945,7 @@
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "when code also changed, the own AWS CI run starts too (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -754,7 +983,7 @@
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "when code also changed, the own AWS CI run starts too (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -792,7 +1021,7 @@
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "when code also changed, the own AWS CI run starts too (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -830,7 +1059,7 @@
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "when code also changed, the own AWS CI run starts too (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -869,7 +1098,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -924,7 +1153,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -979,7 +1208,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1034,7 +1263,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1089,7 +1318,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1144,7 +1373,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1199,7 +1428,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1254,7 +1483,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1309,7 +1538,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1364,7 +1593,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1419,7 +1648,7 @@
     "entry": "ci.yml",
     "inputs": [
      "changes in core/** or aws/**",
-     "the own AWS CI run fails the same way (not drawn)"
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1473,7 +1702,8 @@
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "changes in scripts/requirements-dev.txt"
+     "changes in scripts/requirements-dev.txt",
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1511,7 +1741,8 @@
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "changes under scripts/"
+     "changes under scripts/",
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1549,7 +1780,8 @@
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "changes in scripts/diagrams/ or .github/workflows/ without the regenerated page"
+     "changes in scripts/diagrams/ or .github/workflows/ without the regenerated page",
+     "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
    "stages": [
@@ -1589,7 +1821,7 @@
     "inputs": [
      "environment: dev",
      "controls SC-AWS-S3-001, SC-AWS-S3-003",
-     "CI and AWS CI run beside it (not drawn)"
+     "CI and the security scan run beside it (not drawn)"
     ]
    },
    "stages": [
@@ -1600,6 +1832,33 @@
      "run": "scan",
      "name": "Custom rules scan",
      "note": "Target branch develop -> dev. Two custom controls run on aws/ and both pass."
+    }
+   ]
+  },
+  {
+   "id": "crs-dependabot",
+   "group": "Custom rules scan",
+   "title": "PR opened by Dependabot is skipped",
+   "desc": "The job has a condition: it does not run on a pull request opened by Dependabot, whose runs receive no repository secret. The author of the pull request decides, so a re-run or a commit by a person does not change it. Deduced from the workflow, not observed in a run.",
+   "result": "The job is skipped. The push made by the merge always runs the scan.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request from Dependabot",
+    "ref": "base: develop or main",
+    "entry": "custom-rules-scan.yml",
+    "inputs": [
+     "pull request author: Dependabot"
+    ]
+   },
+   "stages": [
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 0,
+     "run": "scan",
+     "name": "Custom rules scan",
+     "note": "The job condition is false, so the job is skipped.",
+     "outcome": "skipped"
     }
    ]
   },
@@ -1617,7 +1876,7 @@
     "inputs": [
      "environment: prod",
      "controls SC-AWS-S3-001 to SC-AWS-S3-004",
-     "AWS CI runs beside it if code changed (not drawn)"
+     "the security scan, and AWS CI if code changed, run beside it (not drawn)"
     ]
    },
    "stages": [
@@ -1774,7 +2033,7 @@
    "id": "crs-token",
    "group": "Custom rules scan",
    "title": "Read token missing",
-   "desc": "The secret CHECKOV_RULES_READ_TOKEN is not set, expired or cannot read the rules repository. Pull requests from forks (this repository is public) receive no secrets, and pull requests opened by Dependabot only receive Dependabot secrets, so both land here unless the token is also stored as a Dependabot secret. Deduced from the workflow, not observed in a run.",
+   "desc": "The secret CHECKOV_RULES_READ_TOKEN is not set, expired or cannot read the rules repository. Pull requests from forks (this repository is public) receive no secrets and land here; pull requests opened by Dependabot do not, because the job is skipped for them. Deduced from the workflow, not observed in a run.",
    "result": "Red before any control runs. Store a read-only token for the rules repository as the secret.",
    "trigger": {
     "type": "pr",
@@ -1783,7 +2042,7 @@
     "entry": "custom-rules-scan.yml",
     "inputs": [
      "secret empty or without read access",
-     "fork or Dependabot pull request"
+     "for example a pull request from a fork"
     ]
    },
    "stages": [
@@ -1824,6 +2083,475 @@
      "outcome": "failed",
      "failAt": 5,
      "note": "Checkov output cannot be used, so the scan stops with an error."
+    }
+   ]
+  },
+  {
+   "id": "ss-pr",
+   "group": "Security scan",
+   "title": "Clean PR, Snyk only warns",
+   "desc": "A pull request with no finding. The five jobs run in parallel. The secret SNYK_TOKEN is not set yet, so Snyk tests nothing.",
+   "result": "Five green jobs, one with the warning 'Snyk skipped: SNYK_TOKEN is not set'. CI and the custom rules scan run beside it (not drawn).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "security-scan.yml",
+    "inputs": [
+     "SNYK_TOKEN not set (warning only)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "note": "Scans only the commits of the pull request."
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4
+    }
+   ]
+  },
+  {
+   "id": "ss-leak",
+   "group": "Security scan",
+   "title": "gitleaks finds a secret",
+   "desc": "A commit of the pull request holds something that gitleaks takes for a secret and .gitleaks.toml does not allow. Deduced from the workflow and its helper code, not observed in a run.",
+   "result": "Red. The job summary gives file, line, commit and rule, never the value. Rotate a real secret; a false positive needs a reasoned allowlist entry. The other four jobs still finish because they do not depend on each other.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "security-scan.yml",
+    "inputs": [
+     "SNYK_TOKEN not set (warning only)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "gitleaks reports at least one finding."
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4
+    }
+   ]
+  },
+  {
+   "id": "ss-vuln",
+   "group": "Security scan",
+   "title": "Vulnerable Python package",
+   "desc": "A package of one of the 4 manifests has a known vulnerability with no valid entry in pip-audit-ignore.yaml. Deduced from the workflow and its helper code, not observed in a run.",
+   "result": "Red until the package is updated or a reviewed entry with an expiry date is added. The other four jobs still finish because they do not depend on each other.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "security-scan.yml",
+    "inputs": [
+     "SNYK_TOKEN not set (warning only)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1,
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "pip-audit reports a vulnerability that is not ignored."
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4
+    }
+   ]
+  },
+  {
+   "id": "ss-snyk",
+   "group": "Security scan",
+   "title": "Snyk finds a high severity",
+   "desc": "Possible only after the secret SNYK_TOKEN is stored: Snyk finds a high, critical or unknown severity in a manifest. Deduced from the workflow and its helper code, not observed in a run.",
+   "result": "Red. The job summary lists the package and its upgrade path. Medium and low findings would only be listed. The other four jobs still finish because they do not depend on each other.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "security-scan.yml",
+    "inputs": [
+     "SNYK_TOKEN set (not the case today)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "note": "A high, critical or unknown severity blocks.",
+     "outcome": "failed",
+     "failAt": 2
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4
+    }
+   ]
+  },
+  {
+   "id": "ss-drift",
+   "group": "Security scan",
+   "title": "Generated files edited by hand",
+   "desc": "A pull request changes a generated file of the security scan, so it no longer equals the template output at the pinned commit. Deduced from the workflow and its helper code, not observed in a run.",
+   "result": "Red. The log lists the files that differ. Regenerate them from the template. The other four jobs still finish because they do not depend on each other.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "security-scan.yml",
+    "inputs": [
+     "SNYK_TOKEN not set (warning only)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0,
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "generate --check finds a difference."
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4
+    }
+   ]
+  },
+  {
+   "id": "ss-cover",
+   "group": "Security scan",
+   "title": "Folder missing in dependabot.yml",
+   "desc": "A pull request adds a manifest in a folder that .github/dependabot.yml does not list, or breaks a family rule of that file. Deduced from the workflow and its helper code, not observed in a run.",
+   "result": "Red. The job summary lists each error. The other four jobs still finish because they do not depend on each other.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "security-scan.yml",
+    "inputs": [
+     "SNYK_TOKEN not set (warning only)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4,
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "A manifest folder is not covered."
+    }
+   ]
+  },
+  {
+   "id": "ss-dependabot",
+   "group": "Security scan",
+   "title": "PR opened by Dependabot",
+   "desc": "The runs of a Dependabot pull request receive no repository secret, so the rules token is empty. A pull request from a fork behaves the same here. Deduced from the workflow and its helper code, not observed in a run.",
+   "result": "Green. The drift job warns and skips its check, which runs again after the merge; the other four jobs run as usual.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request from Dependabot",
+    "ref": "base: develop",
+    "entry": "security-scan.yml",
+    "inputs": [
+     "CHECKOV_RULES_READ_TOKEN not available",
+     "SNYK_TOKEN not set (warning only)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0,
+     "skip": [
+      1,
+      2,
+      3
+     ],
+     "note": "The rules token is not available: the job warns, skips its check and passes."
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4
+    }
+   ]
+  },
+  {
+   "id": "ss-push-token",
+   "group": "Security scan",
+   "title": "Push without the rules token",
+   "desc": "The secret CHECKOV_RULES_READ_TOKEN is removed from the repository. Only pull requests may miss it. Deduced from the workflow and its helper code, not observed in a run.",
+   "result": "Red: on a push, the schedule or a manual run the drift job fails instead of warning. The other four jobs still finish because they do not depend on each other.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or merge",
+    "ref": "develop or main",
+    "entry": "security-scan.yml",
+    "inputs": [
+     "CHECKOV_RULES_READ_TOKEN not set",
+     "SNYK_TOKEN not set (warning only)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0,
+     "outcome": "failed",
+     "failAt": 0,
+     "note": "The rules token is not set and this is not a pull request."
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "note": "Scans the commits of the push."
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4
+    }
+   ]
+  },
+  {
+   "id": "ss-schedule",
+   "group": "Security scan",
+   "title": "Weekly schedule",
+   "desc": "Every Monday at 06:00 UTC on the default branch. It finds new advisories even when no code changed.",
+   "result": "Five green jobs. A newly published vulnerability turns pip-audit red without any commit.",
+   "trigger": {
+    "type": "schedule",
+    "title": "Monday 06:00 UTC",
+    "ref": "develop (default branch)",
+    "entry": "security-scan.yml",
+    "inputs": [
+     "SNYK_TOKEN not set (warning only)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "note": "Scans the full history."
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4
+    }
+   ]
+  },
+  {
+   "id": "ss-manual",
+   "group": "Security scan",
+   "title": "Manual run",
+   "desc": "Someone starts the workflow by hand on a branch. It has no inputs.",
+   "result": "The same five jobs as the schedule, on the chosen branch.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow by hand",
+    "ref": "the chosen branch",
+    "entry": "security-scan.yml",
+    "inputs": [
+     "SNYK_TOKEN not set (warning only)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "note": "SNYK_TOKEN is not set: the job warns and passes."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "note": "Scans the full history."
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4
     }
    ]
   }

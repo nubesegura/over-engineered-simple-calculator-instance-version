@@ -1,37 +1,47 @@
 version: 2
+multi-ecosystem-groups:
+  weekly:
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Panama
 updates:
   # Core: runtime pins (requirements.txt) and the dev extra of pyproject.toml.
-  - package-ecosystem: pip
-    directory: /core/calculator_core
-    schedule:
-      interval: weekly
-    groups:
-      dev-tools:
-        patterns: ["pytest*", "ruff", "mypy", "import-linter", "httpx"]
-
   # AWS root: runtime pins (requirements.txt) and the dev extra of pyproject.toml.
-  - package-ecosystem: pip
-    directory: /aws/src
-    schedule:
-      interval: weekly
-    groups:
-      # boto3 and botocore are released together and pin each other: update them as one PR.
-      aws-sdk:
-        patterns: ["boto3", "botocore", "s3transfer"]
-      dev-tools:
-        patterns: ["pytest*", "ruff", "mypy", "import-linter", "moto*"]
-
   # Diagram builders and their tests: pinned dev tools (scripts/requirements-dev.txt).
   - package-ecosystem: pip
-    directory: /scripts
-    schedule:
-      interval: weekly
+    directories:
+      - /core/calculator_core
+      - /aws/src
+      - /scripts
+      - /aws/src/natswitch
     groups:
-      dev-tools:
-        patterns: ["pytest*", "ruff", "PyYAML"]
+      security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: deps
 
   # Actions are pinned by commit SHA: Dependabot bumps the SHA and the version comment.
   - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: weekly
+    directories:
+      - /
+    exclude-paths:
+      - .github/workflows/security-scan.yml
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: deps
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - '*'
