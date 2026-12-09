@@ -25,6 +25,9 @@ env:
 
 jobs:
   custom-rules-scan:
+    # Skipped for pull requests opened by Dependabot (their runs get no repository secret, so the rules checkout
+    # fails); the PR author does not change on a re-run or a person's push to the branch, and pushes always scan.
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

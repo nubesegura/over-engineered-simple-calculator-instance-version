@@ -1,0 +1,3 @@
+# Generated from repos.yaml of the security-scan template. Do not edit by hand.
+manifest_exclusions: []
+dependabot_known_limitations: []

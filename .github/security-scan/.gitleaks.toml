@@ -1,0 +1,18 @@
+[extend]
+useDefault = true
+
+# Reason: the test feeds a fake AWS-style key (sequential placeholder letters) to prove the log redaction masks it.
+[[allowlists]]
+targetRules = ["aws-access-token"]
+paths = ['''core/calculator_core/tests/adapters/test_http_logging\.py''']
+regexes = ['''\("AKIAABCDEFGHIJKLMNOP", "AKIAABCDEFGHIJKLMNOP"\),''']
+regexTarget = "line"
+condition = "AND"
+
+# Reason: the constant is a fake marker token that the test searches for in the logs to prove it is never logged.
+[[allowlists]]
+targetRules = ["generic-api-key"]
+paths = ['''aws/src/tests/entrypoints/test_aws_root_wiring\.py''']
+regexes = ['''TOKEN = "tok-secret-marker-123"''']
+regexTarget = "line"
+condition = "AND"
