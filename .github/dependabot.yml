@@ -6,6 +6,9 @@ multi-ecosystem-groups:
       day: monday
       time: "06:00"
       timezone: America/Panama
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: deps
 updates:
   # Core: runtime pins (requirements.txt) and the dev extra of pyproject.toml.
   # AWS root: runtime pins (requirements.txt) and the dev extra of pyproject.toml.
@@ -24,9 +27,6 @@ updates:
     patterns:
       - '*'
     multi-ecosystem-group: weekly
-    open-pull-requests-limit: 1
-    commit-message:
-      prefix: deps
 
   # Actions are pinned by commit SHA: Dependabot bumps the SHA and the version comment.
   - package-ecosystem: github-actions
@@ -37,9 +37,6 @@ updates:
     patterns:
       - '*'
     multi-ecosystem-group: weekly
-    open-pull-requests-limit: 1
-    commit-message:
-      prefix: deps
     groups:
       security:
         applies-to: security-updates

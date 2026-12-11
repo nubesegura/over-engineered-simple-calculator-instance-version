@@ -257,7 +257,7 @@
    "file": "security-scan.yml",
    "job": "drift",
    "name": "Template drift",
-   "meta": "ubuntu-latest, 10 min, Python 3.14; rules nubesegura-checkov-custom-rules at commit f38eca9; secret CHECKOV_RULES_READ_TOKEN",
+   "meta": "ubuntu-latest, 10 min, Python 3.14; rules nubesegura-checkov-custom-rules at commit a2690af; secret CHECKOV_RULES_READ_TOKEN",
    "summary": "Checks that the generated security scan files equal the output of the shared template at the pinned commit.",
    "tasks": [
     {
