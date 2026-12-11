@@ -14,6 +14,7 @@ from security_scan.dependabot_check import (
     D7_PREFIX,
     ECOSYSTEMS,
     GROUP_NAME,
+    GROUP_ONLY_KEYS,
     GROUP_SCHEDULE,
     SCAN_WORKFLOW,
     SECURITY_GROUP,
@@ -38,6 +39,9 @@ _POLICY_KEYS = {
     "patterns",
     "multi-ecosystem-group",
     "open-pull-requests-limit",
+    "commit-message",
+    "milestone",
+    "pull-request-branch-name",
 }
 _COMMENT = re.compile(r"\s*#")
 
@@ -72,7 +76,55 @@ def _as_dict(value: object) -> dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
-def _group_definition(existing: object) -> tuple[str, dict[str, Any]]:
+def _commit_message(group: Mapping[str, Any], updates: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Return the group commit-message: the keys of the group and of every entry (GitHub allows it only on the group).
+
+    The prefix is the policy one; every other key (``prefix-development``, ``include``) is carried to the group. Two
+    sources that disagree on a key stop the merge, so nothing is dropped silently.
+    """
+    carried: dict[str, Any] = {}
+    sources = [
+        ("the group", _as_dict(group.get("commit-message"))),
+        *(
+            (f"update entry {position}", _as_dict(entry.get("commit-message")))
+            for position, entry in enumerate(updates, start=1)
+        ),
+    ]
+    for label, commit in sources:
+        for key, value in commit.items():
+            if key == "prefix":
+                continue
+            if key in carried and carried[key] != value:
+                raise ScanError(
+                    f"existing dependabot file: commit-message {key} differs ({label} and an earlier source); "
+                    "it can only be set once, on the multi-ecosystem group (D7b)"
+                )
+            carried[key] = value
+    return {"prefix": D7_PREFIX, **carried}
+
+
+def _carried_keys(group: Mapping[str, Any], updates: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Return ``milestone`` and ``pull-request-branch-name`` from the group and the entries (group-only in GitHub).
+
+    Two sources that disagree on a key stop the merge, so nothing is dropped silently.
+    """
+    carried: dict[str, Any] = {}
+    sources = [("the group", group), *((f"update entry {i}", entry) for i, entry in enumerate(updates, start=1))]
+    for key in ("milestone", "pull-request-branch-name"):
+        for label, source in sources:
+            value = source.get(key)
+            if value is None:
+                continue
+            if key in carried and carried[key] != value:
+                raise ScanError(
+                    f"existing dependabot file: {key} differs ({label} and an earlier source); "
+                    "it can only be set once, on the multi-ecosystem group (D7b)"
+                )
+            carried[key] = value
+    return carried
+
+
+def _group_definition(existing: object, updates: Sequence[Mapping[str, Any]]) -> tuple[str, dict[str, Any]]:
     """Return the name and definition of the one multi-ecosystem group, created when the file has none."""
     if existing is not None and not isinstance(existing, dict):
         raise ScanError("existing dependabot file: 'multi-ecosystem-groups' must be a mapping")
@@ -84,11 +136,19 @@ def _group_definition(existing: object) -> tuple[str, dict[str, Any]]:
     name, current = next(iter(groups.items())) if groups else (GROUP_NAME, {})
     schedule = {**_as_dict(_as_dict(current).get("schedule")), **GROUP_SCHEDULE}
     schedule["time"] = _Quoted(schedule["time"])
-    return str(name), {**_as_dict(current), "schedule": schedule}
+    definition = {**_as_dict(current), "schedule": schedule}
+    if definition.get("commit-message") is not None and not isinstance(definition["commit-message"], dict):
+        raise ScanError("existing dependabot file: the group commit-message must be a mapping")
+    definition.update(_carried_keys(definition, updates))
+    definition["open-pull-requests-limit"] = D7_LIMIT
+    definition["commit-message"] = _commit_message(definition, updates)
+    return str(name), definition
 
 
 def apply_policy(entry: dict[str, Any], group: str) -> None:
     """Apply the D7b and D7c fields to one update entry, keeping every other key except the old ``groups``.
+
+    The limit and the commit message live on the multi-ecosystem group: GitHub rejects them on an entry in a group.
 
     A version-update group no longer has a purpose with one pull request for everything, and a security group of any
     name is replaced by the standard one.
@@ -101,8 +161,8 @@ def apply_policy(entry: dict[str, Any], group: str) -> None:
     entry.pop("target-branch", None)
     entry["patterns"] = ["*"]
     entry["multi-ecosystem-group"] = group
-    entry["open-pull-requests-limit"] = D7_LIMIT
-    entry["commit-message"] = {**_as_dict(entry.get("commit-message")), "prefix": D7_PREFIX}
+    for key in GROUP_ONLY_KEYS:
+        entry.pop(key, None)
     entry["groups"] = {SECURITY_GROUP_NAME: copy.deepcopy(SECURITY_GROUP)}
 
 
@@ -135,12 +195,10 @@ def _with_directories(entry: dict[str, Any], directories: Sequence[str]) -> dict
 def _settings(entry: Mapping[str, Any]) -> dict[str, Any]:
     """Return the settings of an entry that the policy does not rewrite (what a merge must not lose)."""
     settings = {key: value for key, value in entry.items() if key not in _POLICY_KEYS}
-    commit = {key: value for key, value in _as_dict(settings.pop("commit-message", None)).items() if key != "prefix"}
     settings.pop("groups", None)
     excluded = [path for path in settings.pop("exclude-paths", None) or [] if str(path).lstrip("/") != SCAN_WORKFLOW]
-    for key, value in (("commit-message", commit), ("exclude-paths", excluded)):
-        if value:
-            settings[key] = value
+    if excluded:
+        settings["exclude-paths"] = excluded
     return settings
 
 
@@ -239,7 +297,7 @@ def merge_dependabot(
         raise ScanError("existing dependabot file: 'updates' must be a list of mappings")
     validate_shape(data, "existing dependabot file")
     _validate_entries(raw_updates)
-    group_name, group = _group_definition(data.get("multi-ecosystem-groups"))
+    group_name, group = _group_definition(data.get("multi-ecosystem-groups"), raw_updates)
     head, raw_blocks = _comments(existing, len(raw_updates))
     updates, blocks, origin = _consolidate(list(raw_updates), raw_blocks)
     existing_folders = tracked_directories(tracked)

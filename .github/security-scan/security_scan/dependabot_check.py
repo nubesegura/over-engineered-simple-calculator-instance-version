@@ -19,6 +19,7 @@ GROUP_NAME = "weekly"
 GROUP_SCHEDULE = {"interval": "weekly", "day": "monday", "time": "06:00", "timezone": "America/Panama"}
 D7_LIMIT = 1
 D7_PREFIX = "deps"
+GROUP_ONLY_KEYS = ("commit-message", "open-pull-requests-limit", "milestone", "pull-request-branch-name")
 SECURITY_GROUP_NAME = "security"
 SECURITY_GROUP = {"applies-to": "security-updates", "patterns": ["*"]}
 SCAN_WORKFLOW = ".github/workflows/security-scan.yml"
@@ -139,6 +140,13 @@ def _group_problems(config: dict[str, Any]) -> tuple[str | None, list[str]]:
         for key, expected in GROUP_SCHEDULE.items()
         if str(schedule.get(key)) != expected
     ]
+    group = group if isinstance(group, dict) else {}
+    limit = group.get("open-pull-requests-limit")
+    if type(limit) is not int or limit != D7_LIMIT:
+        problems.append(f"multi-ecosystem group {name}: open-pull-requests-limit must be {D7_LIMIT}")
+    commit = group.get("commit-message")
+    if not isinstance(commit, dict) or commit.get("prefix") != D7_PREFIX:
+        problems.append(f"multi-ecosystem group {name}: commit-message prefix must be {D7_PREFIX}")
     return str(name), problems
 
 
@@ -152,9 +160,12 @@ def _d7_problems(label: str, entry: dict[str, Any], group: str | None) -> list[s
         problems.append(f"{label}: schedule belongs to the multi-ecosystem group, remove it from the entry")
     if "target-branch" in entry:
         problems.append(f"{label}: target-branch must not be set (security updates need the default branch)")
-    limit = entry.get("open-pull-requests-limit")
-    if type(limit) is not int or limit != D7_LIMIT:
-        problems.append(f"{label}: open-pull-requests-limit must be {D7_LIMIT}")
+    problems.extend(
+        f"{label}: {key} belongs to the multi-ecosystem group, remove it from the entry (GitHub rejects it on an entry "
+        "that is part of a multi-ecosystem group)"
+        for key in GROUP_ONLY_KEYS
+        if key in entry and entry.get("multi-ecosystem-group") is not None
+    )
     groups = entry.get("groups")
     problems.extend(
         f"{label}: group '{name}' must be removed (only a security-updates group is allowed)"
@@ -167,9 +178,6 @@ def _d7_problems(label: str, entry: dict[str, Any], group: str | None) -> list[s
         excluded = {str(path).lstrip("/") for path in entry.get("exclude-paths") or []}
         if SCAN_WORKFLOW not in excluded:
             problems.append(f"{label}: exclude-paths must contain {SCAN_WORKFLOW} (its pins are bumped centrally)")
-    commit = entry.get("commit-message")
-    if not isinstance(commit, dict) or commit.get("prefix") != D7_PREFIX:
-        problems.append(f"{label}: commit-message prefix must be {D7_PREFIX}")
     return problems
 
 

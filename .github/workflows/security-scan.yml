@@ -22,7 +22,7 @@ concurrency:
 env:
   PYTHON_VERSION: "3.14"
   VISIBILITY: "public"
-  RULES_COMMIT: "f38eca9f8450f7b71af21e95478fa10f1946839c"
+  RULES_COMMIT: "a2690af5cdd7e29ac3be7602e158500046e231d5"
 
 jobs:
   drift:
