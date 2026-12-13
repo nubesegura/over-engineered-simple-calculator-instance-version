@@ -22,7 +22,7 @@ concurrency:
 env:
   PYTHON_VERSION: "3.14"
   VISIBILITY: "public"
-  RULES_COMMIT: "a2690af5cdd7e29ac3be7602e158500046e231d5"
+  RULES_COMMIT: "fadc158a8d7f50960af79728287fe3b2be4857a6"
 
 jobs:
   drift:
@@ -93,9 +93,19 @@ jobs:
       - name: Audit every dependency manifest
         working-directory: .github/security-scan
         run: python -m security_scan pip-audit
+      - name: Report that Snyk is skipped
+        if: vars.SKIP_SNYK != 'false'
+        run: |
+          message="Snyk skipped: the SKIP_SNYK repository variable is not 'false'. Set it to 'false' to run Snyk Open Source."
+          echo "::notice::$message"
+          echo "> **Note:** $message" >> "$GITHUB_STEP_SUMMARY"
 
   snyk:
     name: Snyk Open Source
+    # Runs after pip-audit passes, never in parallel, so a failing audit spends no Snyk test.
+    needs: pip-audit
+    # Opt-in: runs only when the SKIP_SNYK repository variable is exactly 'false' (unset means skip).
+    if: ${{ vars.SKIP_SNYK == 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
