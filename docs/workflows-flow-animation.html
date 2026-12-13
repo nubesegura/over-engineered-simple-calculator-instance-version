@@ -70,7 +70,7 @@ details{background:var(--panel);border:1px solid var(--line);margin-bottom:8px;p
 const DATA = {
  "title": "Instance version: GitHub Actions pipelines",
  "subtitle": "Four workflows are in the repository: the quality gates ci.yml and aws-ci.yml, the custom rules scan and the security scan. The deploy and destroy workflows are planned and not in the repository yet, so nothing is deployed.",
- "asOf": "2026-12-09",
+ "asOf": "2026-12-13",
  "source": ".github/workflows/ci.yml, aws-ci.yml, custom-rules-scan.yml and security-scan.yml, with the helper code of .github/security-scan/ (working tree based on develop)",
  "files": {
   "ci.yml": {
@@ -100,7 +100,7 @@ const DATA = {
    "calls": []
   },
   "security-scan.yml": {
-   "role": "Security scan of the dependencies and the git history: template drift, pip-audit, Snyk Open Source, gitleaks and the Dependabot coverage check, as five parallel jobs. Generated from the template of the rules repository. No other workflow depends on it; it blocks a merge only if its jobs are made required status checks. A newer commit on the same pull request cancels the older run.",
+   "role": "Security scan of the dependencies and the git history: template drift, pip-audit, Snyk Open Source, gitleaks and the Dependabot coverage check. Four jobs run in parallel; Snyk waits for pip-audit and runs only when the repository variable SKIP_SNYK is 'false' (it is true now, so Snyk is skipped). Generated from the template of the rules repository. No other workflow depends on it; it blocks a merge only if its jobs are made required status checks. A newer commit on the same pull request cancels the older run.",
    "triggers": [
     "pull request to develop or main",
     "push to develop or main",
@@ -500,6 +500,16 @@ const DATA = {
      "lines": [
       93
      ]
+    },
+    {
+     "t": "Note that Snyk is skipped",
+     "do": "Only when SKIP_SNYK is not 'false': a notice and a step-summary line saying that Snyk is skipped and that SKIP_SNYK must be 'false' to run it.",
+     "steps": [
+      "Report that Snyk is skipped"
+     ],
+     "lines": [
+      96
+     ]
     }
    ]
   },
@@ -507,8 +517,8 @@ const DATA = {
    "file": "security-scan.yml",
    "job": "snyk",
    "name": "Snyk Open Source",
-   "meta": "ubuntu-latest, 45 min, Python 3.14; public repository: runs on every event; secret SNYK_TOKEN (not set yet)",
-   "summary": "Tests the 4 dependency manifests with Snyk. Without SNYK_TOKEN it only warns and passes.",
+   "meta": "ubuntu-latest, 45 min, Python 3.14; after pip-audit; only when SKIP_SNYK is 'false' (true now); secret SNYK_TOKEN (not set yet)",
+   "summary": "Tests the 4 dependency manifests with Snyk after pip-audit passes. Skipped unless SKIP_SNYK is 'false'; without SNYK_TOKEN it only warns and passes.",
    "tasks": [
     {
      "t": "Check out and set up Python",
@@ -518,8 +528,8 @@ const DATA = {
       "Set up Python"
      ],
      "lines": [
-      102,
-      107
+      112,
+      117
      ]
     },
     {
@@ -529,17 +539,17 @@ const DATA = {
       "Install the scan tools"
      ],
      "lines": [
-      111
+      121
      ]
     },
     {
      "t": "Test every manifest",
-     "do": "No SNYK_TOKEN: a warning, and the job passes. With it: downloads the pinned Snyk CLI (SHA-256 checked), installs each manifest in a throwaway environment and tests it. High, critical or unknown severity, or an unexpected error, fails the job; medium and low are only listed; a rejected token or a used-up quota only warns.",
+     "do": "Without SNYK_TOKEN: a warning, and the job passes. With it: downloads the pinned Snyk CLI (SHA-256 checked), installs each manifest in a throwaway environment and tests it. High, critical or unknown severity, or an unexpected error, fails the job; medium and low are only listed; a rejected token or a used-up quota only warns.",
      "steps": [
       "Test every dependency manifest"
      ],
      "lines": [
-      113
+      123
      ]
     }
    ]
@@ -559,8 +569,8 @@ const DATA = {
       "Set up Python"
      ],
      "lines": [
-      126,
-      131
+      136,
+      141
      ]
     },
     {
@@ -570,7 +580,7 @@ const DATA = {
       "Install the scan tools"
      ],
      "lines": [
-      135
+      145
      ]
     },
     {
@@ -580,7 +590,7 @@ const DATA = {
       "Scan the commits of this event"
      ],
      "lines": [
-      137
+      147
      ]
     }
    ]
@@ -600,8 +610,8 @@ const DATA = {
       "Set up Python"
      ],
      "lines": [
-      151,
-      155
+      161,
+      165
      ]
     },
     {
@@ -611,7 +621,7 @@ const DATA = {
       "Install the scan tools"
      ],
      "lines": [
-      159
+      169
      ]
     },
     {
@@ -621,7 +631,7 @@ const DATA = {
       "Check the Dependabot configuration"
      ],
      "lines": [
-      161
+      171
      ]
     }
    ]
@@ -633,7 +643,7 @@ const DATA = {
    "group": "Pull requests",
    "title": "PR to develop or main, all green",
    "desc": "Any pull request to develop or main, whatever files it changes: no workflow has a paths filter on pull requests.",
-   "result": "Three runs, all green: CI (governance, docs and the Python gate, which runs once), the custom rules scan and the security scan. Snyk only warns while SNYK_TOKEN is not set. Merge is manual.",
+   "result": "Three runs, all green: CI (governance, docs and the Python gate, which runs once), the custom rules scan and the security scan. Snyk is skipped while SKIP_SNYK is not 'false'. Merge is manual.",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -683,18 +693,22 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 6,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 5,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 7
+     "lane": 6
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 8
+     "lane": 7
     }
    ]
   },
@@ -761,18 +775,22 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 6,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 5,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 7
+     "lane": 6
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 8
+     "lane": 7
     }
    ]
   },
@@ -875,19 +893,23 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 6,
-     "outcome": "canceled"
+     "after": [
+      "pip"
+     ],
+     "lane": 5,
+     "outcome": "skipped",
+     "note": "Never starts: it waits for pip-audit, which is canceled (and SKIP_SNYK is true)."
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 7,
+     "lane": 6,
      "outcome": "canceled"
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 8,
+     "lane": 7,
      "outcome": "canceled"
     }
    ]
@@ -938,19 +960,23 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 4,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 3,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 5,
+     "lane": 4,
      "note": "Scans the commits of the push."
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 6
+     "lane": 5
     }
    ]
   },
@@ -1002,19 +1028,23 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 4,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 3,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 5,
+     "lane": 4,
      "note": "Scans the commits of the push."
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 6
+     "lane": 5
     }
    ]
   },
@@ -2296,16 +2326,16 @@ const DATA = {
   {
    "id": "ss-pr",
    "group": "Security scan",
-   "title": "Clean PR, Snyk only warns",
-   "desc": "A pull request with no finding. The five jobs run in parallel. The secret SNYK_TOKEN is not set yet, so Snyk tests nothing.",
-   "result": "Five green jobs, one with the warning 'Snyk skipped: SNYK_TOKEN is not set'. CI and the custom rules scan run beside it (not drawn).",
+   "title": "Clean PR, Snyk skipped",
+   "desc": "A pull request with no finding. Four jobs run in parallel; Snyk waits for pip-audit and is skipped because SKIP_SNYK is not 'false'.",
+   "result": "Four green jobs and Snyk skipped; pip-audit shows the notice 'Snyk skipped'. CI and the custom rules scan run beside it (not drawn).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "security-scan.yml",
     "inputs": [
-     "SNYK_TOKEN not set (warning only)"
+     "SKIP_SNYK is true (Snyk skipped)"
     ]
    },
    "stages": [
@@ -2322,19 +2352,23 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 2,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 1,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 3,
+     "lane": 2,
      "note": "Scans only the commits of the pull request."
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 4
+     "lane": 3
     }
    ]
   },
@@ -2343,14 +2377,14 @@ const DATA = {
    "group": "Security scan",
    "title": "gitleaks finds a secret",
    "desc": "A commit of the pull request holds something that gitleaks takes for a secret and .gitleaks.toml does not allow. Deduced from the workflow and its helper code, not observed in a run.",
-   "result": "Red. The job summary gives file, line, commit and rule, never the value. Rotate a real secret; a false positive needs a reasoned allowlist entry. The other four jobs still finish because they do not depend on each other.",
+   "result": "Red. The job summary gives file, line, commit and rule, never the value. Rotate a real secret; a false positive needs a reasoned allowlist entry. The other jobs still finish: only Snyk depends on another job (pip-audit).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "security-scan.yml",
     "inputs": [
-     "SNYK_TOKEN not set (warning only)"
+     "SKIP_SNYK is true (Snyk skipped)"
     ]
    },
    "stages": [
@@ -2367,13 +2401,17 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 2,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 1,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 3,
+     "lane": 2,
      "outcome": "failed",
      "failAt": 2,
      "note": "gitleaks reports at least one finding."
@@ -2381,7 +2419,7 @@ const DATA = {
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 4
+     "lane": 3
     }
    ]
   },
@@ -2390,14 +2428,14 @@ const DATA = {
    "group": "Security scan",
    "title": "Vulnerable Python package",
    "desc": "A package of one of the 4 manifests has a known vulnerability with no valid entry in pip-audit-ignore.yaml. Deduced from the workflow and its helper code, not observed in a run.",
-   "result": "Red until the package is updated or a reviewed entry with an expiry date is added. The other four jobs still finish because they do not depend on each other.",
+   "result": "Red until the package is updated or a reviewed entry with an expiry date is added. Snyk does not start because it needs pip-audit; the other three jobs still finish.",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "security-scan.yml",
     "inputs": [
-     "SNYK_TOKEN not set (warning only)"
+     "SKIP_SNYK is true (Snyk skipped)"
     ]
    },
    "stages": [
@@ -2417,18 +2455,22 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 2,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 1,
+     "note": "Does not start: it needs pip-audit, which failed.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 3
+     "lane": 2
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 4
+     "lane": 3
     }
    ]
   },
@@ -2436,15 +2478,15 @@ const DATA = {
    "id": "ss-snyk",
    "group": "Security scan",
    "title": "Snyk finds a high severity",
-   "desc": "Possible only after the secret SNYK_TOKEN is stored: Snyk finds a high, critical or unknown severity in a manifest. Deduced from the workflow and its helper code, not observed in a run.",
-   "result": "Red. The job summary lists the package and its upgrade path. Medium and low findings would only be listed. The other four jobs still finish because they do not depend on each other.",
+   "desc": "Possible only after SKIP_SNYK is set to 'false' and the secret SNYK_TOKEN is stored: pip-audit passes, then Snyk finds a high, critical or unknown severity in a manifest. Deduced from the workflow and its helper code, not observed in a run.",
+   "result": "Red. The job summary lists the package and its upgrade path. Medium and low findings would only be listed. The other jobs still finish: only Snyk depends on another job (pip-audit).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "security-scan.yml",
     "inputs": [
-     "SNYK_TOKEN set (not the case today)"
+     "SKIP_SNYK is 'false' and SNYK_TOKEN is set (not the case today)"
     ]
    },
    "stages": [
@@ -2456,25 +2498,32 @@ const DATA = {
     {
      "id": "pip",
      "stage": "ss_pip",
-     "lane": 1
+     "lane": 1,
+     "skip": [
+      3
+     ],
+     "note": "SKIP_SNYK is 'false': no skip notice."
     },
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 2,
-     "note": "A high, critical or unknown severity blocks.",
+     "after": [
+      "pip"
+     ],
+     "lane": 1,
+     "note": "Runs because SKIP_SNYK is 'false'. A high, critical or unknown severity blocks.",
      "outcome": "failed",
      "failAt": 2
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 3
+     "lane": 2
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 4
+     "lane": 3
     }
    ]
   },
@@ -2483,14 +2532,14 @@ const DATA = {
    "group": "Security scan",
    "title": "Generated files edited by hand",
    "desc": "A pull request changes a generated file of the security scan, so it no longer equals the template output at the pinned commit. Deduced from the workflow and its helper code, not observed in a run.",
-   "result": "Red. The log lists the files that differ. Regenerate them from the template. The other four jobs still finish because they do not depend on each other.",
+   "result": "Red. The log lists the files that differ. Regenerate them from the template. The other jobs still finish: only Snyk depends on another job (pip-audit).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "security-scan.yml",
     "inputs": [
-     "SNYK_TOKEN not set (warning only)"
+     "SKIP_SNYK is true (Snyk skipped)"
     ]
    },
    "stages": [
@@ -2510,18 +2559,22 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 2,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 1,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 3
+     "lane": 2
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 4
+     "lane": 3
     }
    ]
   },
@@ -2530,14 +2583,14 @@ const DATA = {
    "group": "Security scan",
    "title": "Folder missing in dependabot.yml",
    "desc": "A pull request adds a manifest in a folder that .github/dependabot.yml does not list, or breaks a family rule of that file. Deduced from the workflow and its helper code, not observed in a run.",
-   "result": "Red. The job summary lists each error. The other four jobs still finish because they do not depend on each other.",
+   "result": "Red. The job summary lists each error. The other jobs still finish: only Snyk depends on another job (pip-audit).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "security-scan.yml",
     "inputs": [
-     "SNYK_TOKEN not set (warning only)"
+     "SKIP_SNYK is true (Snyk skipped)"
     ]
    },
    "stages": [
@@ -2554,18 +2607,22 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 2,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 1,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 3
+     "lane": 2
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 4,
+     "lane": 3,
      "outcome": "failed",
      "failAt": 2,
      "note": "A manifest folder is not covered."
@@ -2577,7 +2634,7 @@ const DATA = {
    "group": "Security scan",
    "title": "PR opened by Dependabot",
    "desc": "The runs of a Dependabot pull request receive no repository secret, so the rules token is empty. A pull request from a fork behaves the same here. Deduced from the workflow and its helper code, not observed in a run.",
-   "result": "Green. The drift job warns and skips its check, which runs again after the merge; the other four jobs run as usual.",
+   "result": "Green. The drift job warns and skips its check, which runs again after the merge; pip-audit, gitleaks and the coverage check run as usual; Snyk is skipped.",
    "trigger": {
     "type": "pr",
     "title": "Pull request from Dependabot",
@@ -2585,7 +2642,7 @@ const DATA = {
     "entry": "security-scan.yml",
     "inputs": [
      "CHECKOV_RULES_READ_TOKEN not available",
-     "SNYK_TOKEN not set (warning only)"
+     "SKIP_SNYK is true (Snyk skipped)"
     ]
    },
    "stages": [
@@ -2608,18 +2665,22 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 2,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 1,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 3
+     "lane": 2
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 4
+     "lane": 3
     }
    ]
   },
@@ -2628,7 +2689,7 @@ const DATA = {
    "group": "Security scan",
    "title": "Push without the rules token",
    "desc": "The secret CHECKOV_RULES_READ_TOKEN is removed from the repository. Only pull requests may miss it. Deduced from the workflow and its helper code, not observed in a run.",
-   "result": "Red: on a push, the schedule or a manual run the drift job fails instead of warning. The other four jobs still finish because they do not depend on each other.",
+   "result": "Red: on a push, the schedule or a manual run the drift job fails instead of warning. The other jobs still finish: only Snyk depends on another job (pip-audit).",
    "trigger": {
     "type": "push",
     "title": "Push or merge",
@@ -2636,7 +2697,7 @@ const DATA = {
     "entry": "security-scan.yml",
     "inputs": [
      "CHECKOV_RULES_READ_TOKEN not set",
-     "SNYK_TOKEN not set (warning only)"
+     "SKIP_SNYK is true (Snyk skipped)"
     ]
    },
    "stages": [
@@ -2656,19 +2717,23 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 2,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 1,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 3,
+     "lane": 2,
      "note": "Scans the commits of the push."
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 4
+     "lane": 3
     }
    ]
   },
@@ -2677,14 +2742,14 @@ const DATA = {
    "group": "Security scan",
    "title": "Weekly schedule",
    "desc": "Every Monday at 06:00 UTC on the default branch. It finds new advisories even when no code changed.",
-   "result": "Five green jobs. A newly published vulnerability turns pip-audit red without any commit.",
+   "result": "Four green jobs and Snyk skipped. A newly published vulnerability turns pip-audit red without any commit.",
    "trigger": {
     "type": "schedule",
     "title": "Monday 06:00 UTC",
     "ref": "develop (default branch)",
     "entry": "security-scan.yml",
     "inputs": [
-     "SNYK_TOKEN not set (warning only)"
+     "SKIP_SNYK is true (Snyk skipped)"
     ]
    },
    "stages": [
@@ -2701,19 +2766,23 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 2,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 1,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 3,
+     "lane": 2,
      "note": "Scans the full history."
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 4
+     "lane": 3
     }
    ]
   },
@@ -2722,14 +2791,14 @@ const DATA = {
    "group": "Security scan",
    "title": "Manual run",
    "desc": "Someone starts the workflow by hand on a branch. It has no inputs.",
-   "result": "The same five jobs as the schedule, on the chosen branch.",
+   "result": "The same jobs as the schedule, on the chosen branch.",
    "trigger": {
     "type": "manual",
     "title": "Run workflow by hand",
     "ref": "the chosen branch",
     "entry": "security-scan.yml",
     "inputs": [
-     "SNYK_TOKEN not set (warning only)"
+     "SKIP_SNYK is true (Snyk skipped)"
     ]
    },
    "stages": [
@@ -2746,19 +2815,23 @@ const DATA = {
     {
      "id": "snyk",
      "stage": "ss_snyk",
-     "lane": 2,
-     "note": "SNYK_TOKEN is not set: the job warns and passes."
+     "after": [
+      "pip"
+     ],
+     "lane": 1,
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
+     "outcome": "skipped"
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 3,
+     "lane": 2,
      "note": "Scans the full history."
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 4
+     "lane": 3
     }
    ]
   }
