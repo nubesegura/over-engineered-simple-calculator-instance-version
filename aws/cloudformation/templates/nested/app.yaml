@@ -3,10 +3,14 @@ Description: >-
   Compute, API and edge stack of the instance backend: security groups, instance role, log groups and metric
   filters, launch template, Auto Scaling group with its policies and drain hook, internet-facing load balancer,
   target group, HTTPS listener, log buckets, published parameters, alarms, the dev night mute rule and the
-  default-bus rules. Network and data values are read with Fn::ImportValue. Environment- and region-agnostic;
+  default-bus rules. Network and data values arrive as typed parameters (no exports). Environment- and region-agnostic;
   per-environment values come from the parameter files, deploy-time values from the workflow.
 
 Parameters:
+  RootStackName:
+    Type: String
+    Description: Name of the root stack that nests this one; the deploy-failed rule watches it and its nested stacks.
+    AllowedPattern: "^[A-Za-z][A-Za-z0-9-]{0,127}$"
   EnvType:
     Type: String
     Description: Environment type; it is the last segment of every name and the env-type tag.
@@ -15,6 +19,10 @@ Parameters:
     Type: String
     Description: Region of the stack without dashes (for example useast2); the region segment of every name.
     AllowedPattern: "^[a-z]{2}[a-z]+[0-9]$"
+  PermissionsBoundaryName:
+    Type: String
+    Description: Name of the baseline IAM permissions boundary policy attached to every role.
+    AllowedPattern: ^iamp-[a-z0-9]+-baseline-boundary-org$
   InstanceType:
     Type: String
     Description: Burstable Graviton instance type (t4g.micro dev, t4g.small prod); standard credit mode.
@@ -54,7 +62,7 @@ Parameters:
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
   ArtifactsBucketName:
     Type: String
-    Description: SAM artifacts bucket of the accounts baseline (GitHub environment variable ARTIFACTS_BUCKET_NAME). Holds the application bundle.
+    Description: SAM artifacts bucket of the accounts baseline (read at run time by the deploy script from SSM /addons/org/sam-artifacts/bucket-name). Holds the application bundle.
     AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
   BundleKey:
     Type: String
@@ -78,17 +86,99 @@ Parameters:
     AllowedPattern: "^[a-z0-9]{20,}$"
   CertificateArn:
     Type: String
-    Description: ACM certificate of the listener, resolved by the workflow from /oecalc/<env>/api-certificate-arn.
+    Description: ACM certificate of the listener, resolved by the app root stack from the SSM parameter /oecalc/<env>/api-certificate-arn.
     AllowedPattern: "^arn:aws:acm:[a-z0-9-]+:[0-9]{12}:certificate/[A-Za-z0-9-]+$"
-  SessionLogGroupName:
-    Type: String
-    Description: Log group that receives the Session Manager transcripts (destination of the accounts baseline preferences document).
-    AllowedPattern: "^[A-Za-z0-9_./#-]{1,512}$"
   ElbLogDeliveryAccountId:
     Type: String
     Description: Optional AWS-owned load balancer log delivery account of the region, for regions that predate August 2022. Empty uses the service principal only. Never stored in a file.
     Default: ""
     AllowedPattern: "^([0-9]{12})?$"
+
+  # ---- Values of the foundation root (network and data nested stacks), passed as typed parameters ----
+  VpcId:
+    Type: String
+    Description: VPC of the instance backend (foundation output).
+    AllowedPattern: "^vpc-[0-9a-f]{8,17}$"
+  PublicSubnetAId:
+    Type: String
+    Description: Public subnet in zone a (foundation output).
+    AllowedPattern: "^subnet-[0-9a-f]{8,17}$"
+  PublicSubnetBId:
+    Type: String
+    Description: Public subnet in zone b (foundation output).
+    AllowedPattern: "^subnet-[0-9a-f]{8,17}$"
+  PrivateSubnetAId:
+    Type: String
+    Description: Private subnet in zone a (foundation output).
+    AllowedPattern: "^subnet-[0-9a-f]{8,17}$"
+  PrivateSubnetBId:
+    Type: String
+    Description: Private subnet in zone b (foundation output).
+    AllowedPattern: "^subnet-[0-9a-f]{8,17}$"
+  S3EndpointId:
+    Type: String
+    Description: S3 gateway endpoint (foundation output; aws:SourceVpce of the instance role).
+    AllowedPattern: "^vpce-[0-9a-f]{8,17}$"
+  DynamoDbEndpointId:
+    Type: String
+    Description: DynamoDB gateway endpoint (foundation output; aws:SourceVpce of the instance role).
+    AllowedPattern: "^vpce-[0-9a-f]{8,17}$"
+  NatGatewayId:
+    Type: String
+    Description: NAT gateway of the stack (foundation output; prod only, "none" in dev).
+    AllowedPattern: "^(none|nat-[0-9a-f]{8,17})$"
+  SwitchFunctionName:
+    Type: String
+    Description: NAT switch function (foundation output; dev only, "none" in prod).
+    AllowedPattern: "^(none|[A-Za-z0-9_-]{1,64})$"
+  SwitchDlqName:
+    Type: String
+    Description: NAT switch dead-letter queue name (foundation output; dev only, "none" in prod).
+    AllowedPattern: "^(none|[A-Za-z0-9_-]{1,80})$"
+  KeyArn:
+    Type: String
+    Description: Customer managed key of the data stack (foundation output).
+    AllowedPattern: "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$"
+  HistoryTableName:
+    Type: String
+    Description: History table name (foundation output).
+    AllowedPattern: "^[A-Za-z0-9_.-]{3,255}$"
+  HistoryTableArn:
+    Type: String
+    Description: History table ARN (foundation output).
+    AllowedPattern: "^arn:aws[a-z-]*:dynamodb:[a-z0-9-]+:[0-9]{12}:table/[A-Za-z0-9_.-]+$"
+  EventBusName:
+    Type: String
+    Description: Event bus name (foundation output).
+    AllowedPattern: "^[A-Za-z0-9._/-]{1,256}$"
+  EventBusArn:
+    Type: String
+    Description: Event bus ARN (foundation output).
+    AllowedPattern: "^arn:aws[a-z-]*:events:[a-z0-9-]+:[0-9]{12}:event-bus/[A-Za-z0-9._/-]+$"
+  HistoryQueueUrl:
+    Type: String
+    Description: History queue URL (foundation output).
+    AllowedPattern: "^https://sqs\\.[a-z0-9-]+\\.amazonaws\\.com/[0-9]{12}/[A-Za-z0-9_-]+$"
+  HistoryQueueArn:
+    Type: String
+    Description: History queue ARN (foundation output).
+    AllowedPattern: "^arn:aws[a-z-]*:sqs:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$"
+  HistoryQueueName:
+    Type: String
+    Description: History queue name (foundation output; alarm dimension).
+    AllowedPattern: "^[A-Za-z0-9_-]{1,80}$"
+  HistoryDlqName:
+    Type: String
+    Description: History dead-letter queue name (foundation output; alarm dimension).
+    AllowedPattern: "^[A-Za-z0-9_-]{1,80}$"
+  EventsDlqName:
+    Type: String
+    Description: Events dead-letter queue name (foundation output; alarm dimension).
+    AllowedPattern: "^[A-Za-z0-9_-]{1,80}$"
+  AlertsTopicArn:
+    Type: String
+    Description: Alerts topic ARN (foundation output).
+    AllowedPattern: "^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$"
 
 Rules:
   ProdKeepsTwoInstancesInTwoZones:
@@ -118,7 +208,7 @@ Resources:
     Properties:
       GroupName: !Sub "sgp-${RegionCode}-oecalc-instance-alb-${EnvType}"
       GroupDescription: Internet-facing load balancer of the instance backend (HTTPS in, instance port out)
-      VpcId: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-VpcId"}
+      VpcId: !Ref VpcId
       SecurityGroupIngress:
         - Description: HTTPS from the internet to the public load balancer
           IpProtocol: tcp
@@ -143,7 +233,7 @@ Resources:
     Properties:
       GroupName: !Sub "sgp-${RegionCode}-oecalc-instance-app-${EnvType}"
       GroupDescription: Instances of the instance backend (API port from the load balancer, HTTPS out)
-      VpcId: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-VpcId"}
+      VpcId: !Ref VpcId
       # No inline ingress: the only rule is InstanceFromAlbIngress. Egress TCP 443 to any IPv4 host (NAT gateway and
       # gateway endpoints) is accepted deviation DEV-08 (backlog IB-04).
       SecurityGroupEgress:
@@ -178,7 +268,7 @@ Resources:
     Properties:
       RoleName: !Sub "iamr-${RegionCode}-oecalc-instance-ec2-${EnvType}"
       Description: Runtime role of the instances; least privilege, no iam, sts, secrets or parameter reads.
-      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/iamp-${RegionCode}-baseline-boundary-${EnvType}"
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${PermissionsBoundaryName}"
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -195,33 +285,33 @@ Resources:
               - Sid: PublishCalculationEvents
                 Effect: Allow
                 Action: events:PutEvents
-                Resource: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-EventBusArn"}
+                Resource: !Ref EventBusArn
               - Sid: ConsumeHistoryQueue
                 Effect: Allow
                 Action:
                   - sqs:ReceiveMessage
                   - sqs:DeleteMessage
-                Resource: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryQueueArn"}
+                Resource: !Ref HistoryQueueArn
               - Sid: HistoryTableThroughTheGatewayEndpoint
                 Effect: Allow
                 Action:
                   - dynamodb:PutItem
                   - dynamodb:Query
                 Resource:
-                  - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryTableArn"}
+                  - !Ref HistoryTableArn
                   - Fn::Sub:
                       - "${TableArn}/index/*"
-                      - TableArn: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryTableArn"}
+                      - TableArn: !Ref HistoryTableArn
                 Condition:
                   StringEquals:
-                    "aws:SourceVpce": {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-DynamoDbEndpointId"}
+                    "aws:SourceVpce": !Ref DynamoDbEndpointId
               - Sid: DataKeyThroughQueueAndTableOnly
                 Effect: Allow
                 Action:
                   - kms:Decrypt
                   - kms:GenerateDataKey
                   - kms:DescribeKey
-                Resource: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-KeyArn"}
+                Resource: !Ref KeyArn
                 Condition:
                   StringEquals:
                     "kms:ViaService":
@@ -233,7 +323,7 @@ Resources:
                 Resource: !Sub "arn:${AWS::Partition}:s3:::${ArtifactsBucketName}/over-engineered-simple-calculator-instance-version/${EnvType}/*"
                 Condition:
                   StringEquals:
-                    "aws:SourceVpce": {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-S3EndpointId"}
+                    "aws:SourceVpce": !Ref S3EndpointId
               - Sid: SignalThisStack
                 Effect: Allow
                 Action: cloudformation:SignalResource
@@ -282,7 +372,7 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                   - logs:DescribeLogStreams
-                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${SessionLogGroupName}:*"
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${SessionLogGroup}:*"
         - !If
           - IsProd
           - PolicyName: !Sub "iamp-${RegionCode}-oecalc-instance-tracing-${EnvType}"
@@ -326,7 +416,7 @@ Resources:
     Properties:
       LogGroupName: !Sub "lg-${RegionCode}-oecalc-instance-api-${EnvType}"
       RetentionInDays: !Ref LogRetentionDays
-      KmsKeyId: !If [IsProd, {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-KeyArn"}, !Ref "AWS::NoValue"]
+      KmsKeyId: !If [IsProd, !Ref KeyArn, !Ref "AWS::NoValue"]
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -344,7 +434,50 @@ Resources:
     Properties:
       LogGroupName: !Sub "lg-${RegionCode}-oecalc-instance-worker-${EnvType}"
       RetentionInDays: !Ref LogRetentionDays
-      KmsKeyId: !If [IsProd, {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-KeyArn"}, !Ref "AWS::NoValue"]
+      KmsKeyId: !If [IsProd, !Ref KeyArn, !Ref "AWS::NoValue"]
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  SessionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "lg-${RegionCode}-oecalc-instance-session-${EnvType}"
+      RetentionInDays: !Ref LogRetentionDays
+      KmsKeyId: !If [IsProd, !Ref KeyArn, !Ref "AWS::NoValue"]
+      Tags:
+        - {Key: team-owner, Value: nube-segura}
+        - {Key: project-name, Value: over-engineered-calculator}
+        - {Key: app-name, Value: calc-api}
+        - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
+        - {Key: env-type, Value: !Ref EnvType}
+
+  SessionDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: !Sub "ssmd-${RegionCode}-oecalc-instance-session-${EnvType}"
+      DocumentType: Session
+      DocumentFormat: JSON
+      Content:
+        schemaVersion: "1.0"
+        description: Session Manager preferences of the instance backend (transcripts to the session log group).
+        sessionType: Standard_Stream
+        inputs:
+          cloudWatchLogGroupName: !Ref SessionLogGroup
+          cloudWatchEncryptionEnabled: !If [IsProd, true, false]
+          cloudWatchStreamingEnabled: true
+          s3BucketName: ""
+          s3KeyPrefix: ""
+          s3EncryptionEnabled: true
+          kmsKeyId: ""
+          idleSessionTimeout: "20"
+          maxSessionDuration: ""
+          runAsEnabled: false
+          runAsDefaultUser: ""
+          shellProfile: {linux: "", windows: ""}
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -362,7 +495,7 @@ Resources:
     Properties:
       LogGroupName: !Sub "lg-${RegionCode}-oecalc-instance-system-${EnvType}"
       RetentionInDays: !Ref LogRetentionDays
-      KmsKeyId: !If [IsProd, {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-KeyArn"}, !Ref "AWS::NoValue"]
+      KmsKeyId: !If [IsProd, !Ref KeyArn, !Ref "AWS::NoValue"]
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -490,10 +623,10 @@ Resources:
                 tar -xzf "$work/bundle.tar.gz" -C /opt/calc --no-same-owner || fail "bundle extraction failed"
                 rm -rf "$work"
                 exec /opt/calc/instance/bootstrap.sh
-              - HistoryTableName: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryTableName"}
+              - HistoryTableName: !Ref HistoryTableName
                 HistoryIndexName: by-occurred-at
-                EventBusName: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-EventBusName"}
-                HistoryQueueUrl: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryQueueUrl"}
+                EventBusName: !Ref EventBusName
+                HistoryQueueUrl: !Ref HistoryQueueUrl
                 AutoScalingGroupName: !Sub "asg-${RegionCode}-oecalc-instance-${EnvType}"
                 LifecycleHookName: !Sub "asgh-${RegionCode}-oecalc-instance-drain-${EnvType}"
                 TargetGroupArn: !Ref TargetGroup
@@ -567,8 +700,8 @@ Resources:
       MinSize: !Ref MinSize
       MaxSize: !Ref MaxSize
       VPCZoneIdentifier:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-PrivateSubnetAId"}
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-PrivateSubnetBId"}
+        - !Ref PrivateSubnetAId
+        - !Ref PrivateSubnetBId
       TargetGroupARNs:
         - !Ref TargetGroup
       HealthCheckType: ELB
@@ -629,8 +762,8 @@ Resources:
       Scheme: internet-facing
       IpAddressType: ipv4
       Subnets:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-PublicSubnetAId"}
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-PublicSubnetBId"}
+        - !Ref PublicSubnetAId
+        - !Ref PublicSubnetBId
       SecurityGroups:
         - !GetAtt AlbSecurityGroup.GroupId
       LoadBalancerAttributes:
@@ -655,7 +788,7 @@ Resources:
       TargetType: instance
       Protocol: HTTPS
       Port: 8443
-      VpcId: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-VpcId"}
+      VpcId: !Ref VpcId
       HealthCheckEnabled: true
       HealthCheckProtocol: HTTPS
       HealthCheckPort: traffic-port
@@ -920,9 +1053,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -949,9 +1082,9 @@ Resources:
       ComparisonOperator: LessThanThreshold
       TreatMissingData: breaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -977,9 +1110,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1004,9 +1137,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1022,7 +1155,7 @@ Resources:
       Namespace: AWS/SQS
       MetricName: ApproximateNumberOfMessagesVisible
       Dimensions:
-        - {Name: QueueName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryDlqName"}}
+        - {Name: QueueName, Value: !Ref HistoryDlqName}
       Statistic: Maximum
       Period: 60
       EvaluationPeriods: 1
@@ -1030,9 +1163,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1048,7 +1181,7 @@ Resources:
       Namespace: AWS/SQS
       MetricName: ApproximateNumberOfMessagesVisible
       Dimensions:
-        - {Name: QueueName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-EventsDlqName"}}
+        - {Name: QueueName, Value: !Ref EventsDlqName}
       Statistic: Maximum
       Period: 60
       EvaluationPeriods: 1
@@ -1056,9 +1189,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1074,7 +1207,7 @@ Resources:
       Namespace: AWS/SQS
       MetricName: ApproximateAgeOfOldestMessage
       Dimensions:
-        - {Name: QueueName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryQueueName"}}
+        - {Name: QueueName, Value: !Ref HistoryQueueName}
       Statistic: Maximum
       Period: 300
       EvaluationPeriods: 1
@@ -1082,9 +1215,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1106,9 +1239,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1132,9 +1265,9 @@ Resources:
       ComparisonOperator: LessThanThreshold
       TreatMissingData: breaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1156,9 +1289,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1179,7 +1312,7 @@ Resources:
               Namespace: AWS/DynamoDB
               MetricName: ReadThrottleEvents
               Dimensions:
-                - {Name: TableName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryTableName"}}
+                - {Name: TableName, Value: !Ref HistoryTableName}
             Period: 300
             Stat: Sum
         - Id: writes
@@ -1189,7 +1322,7 @@ Resources:
               Namespace: AWS/DynamoDB
               MetricName: WriteThrottleEvents
               Dimensions:
-                - {Name: TableName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-HistoryTableName"}}
+                - {Name: TableName, Value: !Ref HistoryTableName}
             Period: 300
             Stat: Sum
         - Id: throttled
@@ -1201,9 +1334,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1228,9 +1361,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1256,9 +1389,9 @@ Resources:
       ComparisonOperator: LessThanThreshold
       TreatMissingData: breaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1286,9 +1419,9 @@ Resources:
       ComparisonOperator: LessThanThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1305,7 +1438,7 @@ Resources:
       Namespace: AWS/NATGateway
       MetricName: ErrorPortAllocation
       Dimensions:
-        - {Name: NatGatewayId, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-NatGatewayId"}}
+        - {Name: NatGatewayId, Value: !Ref NatGatewayId}
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
@@ -1313,9 +1446,9 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1332,7 +1465,7 @@ Resources:
       Namespace: AWS/NATGateway
       MetricName: PacketsDropCount
       Dimensions:
-        - {Name: NatGatewayId, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-NatGatewayId"}}
+        - {Name: NatGatewayId, Value: !Ref NatGatewayId}
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 3
@@ -1341,9 +1474,9 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1360,7 +1493,7 @@ Resources:
       Namespace: AWS/Lambda
       MetricName: Errors
       Dimensions:
-        - {Name: FunctionName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-SwitchFunctionName"}}
+        - {Name: FunctionName, Value: !Ref SwitchFunctionName}
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
@@ -1368,9 +1501,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1387,7 +1520,7 @@ Resources:
       Namespace: AWS/SQS
       MetricName: ApproximateNumberOfMessagesVisible
       Dimensions:
-        - {Name: QueueName, Value: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-network-${EnvType}-SwitchDlqName"}}
+        - {Name: QueueName, Value: !Ref SwitchDlqName}
       Statistic: Maximum
       Period: 60
       EvaluationPeriods: 1
@@ -1395,9 +1528,9 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       OKActions:
-        - {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+        - !Ref AlertsTopicArn
       Tags:
         - {Key: team-owner, Value: nube-segura}
         - {Key: project-name, Value: over-engineered-calculator}
@@ -1456,12 +1589,12 @@ Resources:
             - !Sub "asg-${RegionCode}-oecalc-instance-${EnvType}"
       Targets:
         - Id: alerts-topic
-          Arn: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+          Arn: !Ref AlertsTopicArn
           # EVB-01: dead-letter queue of the data stack (its policy names this rule by built name).
           DeadLetterConfig:
             Arn: !Sub
               - "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${DlqName}"
-              - DlqName: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-EventsDlqName"}
+              - DlqName: !Ref EventsDlqName
           RetryPolicy:
             MaximumEventAgeInSeconds: 86400
             MaximumRetryAttempts: 185
@@ -1476,7 +1609,7 @@ Resources:
     Type: AWS::Events::Rule
     Properties:
       Name: !Sub "evr-${RegionCode}-oecalc-instance-deploy-failed-${EnvType}"
-      Description: Rollback of this stack (update rollback or creation rollback).
+      Description: Rollback of the app root stack or of its nested stacks (update rollback or creation rollback).
       State: ENABLED
       EventPattern:
         source:
@@ -1484,7 +1617,8 @@ Resources:
         detail-type:
           - CloudFormation Stack Status Change
         resources:
-          - prefix: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AWS::StackName}/"
+          - prefix: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${RootStackName}/"
+          - prefix: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${RootStackName}-"
         detail:
           status-details:
             status:
@@ -1492,12 +1626,12 @@ Resources:
               - prefix: ROLLBACK_
       Targets:
         - Id: alerts-topic
-          Arn: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-AlertsTopicArn"}
+          Arn: !Ref AlertsTopicArn
           # EVB-01: dead-letter queue of the data stack (its policy names this rule by built name).
           DeadLetterConfig:
             Arn: !Sub
               - "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${DlqName}"
-              - DlqName: {Fn::ImportValue: !Sub "stk-${RegionCode}-oecalc-instance-data-${EnvType}-EventsDlqName"}
+              - DlqName: !Ref EventsDlqName
           RetryPolicy:
             MaximumEventAgeInSeconds: 86400
             MaximumRetryAttempts: 185
@@ -1509,6 +1643,9 @@ Resources:
         - {Key: env-type, Value: !Ref EnvType}
 
 Outputs:
+  SessionDocumentName:
+    Description: Session Manager document; operators start sessions with aws ssm start-session --document-name.
+    Value: !Ref SessionDocument
   LoadBalancerDnsName:
     Description: DNS name of the load balancer (also published as a parameter for shared-resources).
     Value: !GetAtt LoadBalancer.DNSName

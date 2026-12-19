@@ -1,0 +1,9 @@
+{
+  "description": "Closed allow-list of the change set guard (spec 004 R6). It applies to every nested stack of both roots. A replacement entry lets one stateless resource be replaced in place (Modify with Replacement True): `type` is the resource type, `idPattern` a regular expression for the logical id and the optional `scopePattern` one for the nested stack logical id. Its Remove is never allowed. It is empty: nothing in the instance stacks may be replaced by a deploy. protectedTypes can never be removed or replaced, whatever an entry says: the network is not recreated by a deploy.",
+  "protectedTypes": [
+    "AWS::EC2::VPC",
+    "AWS::EC2::Subnet",
+    "AWS::EC2::SecurityGroup"
+  ],
+  "replacements": []
+}

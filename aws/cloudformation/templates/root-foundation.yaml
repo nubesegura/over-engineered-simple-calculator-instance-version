@@ -1,0 +1,159 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Foundation root stack of the instance backend: data (key, history table, backup, event bus, queues, alerts
+  topic) and network (VPC, endpoints, outbound path, NAT switch) as nested stacks. It changes rarely; the app
+  root stack consumes its outputs as typed parameters read by the deploy script (no exports).
+
+# TemplateURL holds local paths on purpose: sam package uploads the children and rewrites them.
+Metadata:
+  cfn-lint:
+    config:
+      ignore_checks:
+        - W3002
+
+Parameters:
+  # ---- Static values of the environment (parameters/<env>-us-east-2.json) ----
+  EnvType:
+    Type: String
+    Description: Environment type; it is the last segment of every name and the env-type tag.
+    AllowedValues: [dev, prod]
+  RegionCode:
+    Type: String
+    Description: Region of the stack without dashes (for example useast2); the region segment of every name.
+    AllowedPattern: "^[a-z]{2}[a-z]+[0-9]$"
+  PermissionsBoundaryName:
+    Type: String
+    Description: Name of the baseline IAM permissions boundary policy attached to every role.
+    AllowedPattern: ^iamp-[a-z0-9]+-baseline-boundary-org$
+  VpcCidr:
+    Type: String
+    Description: IPv4 range of the VPC, a /24 registered in the IP plan (10.51.0.0/24 dev, 10.52.0.0/24 prod); split in four /26 subnets.
+    AllowedPattern: "^10\\.[0-9]{1,3}\\.[0-9]{1,3}\\.0/24$"
+    ConstraintDescription: Must be a /24 block that ends in .0/24.
+  AmazonLinuxRepositoryBucketName:
+    Type: String
+    Description: Regional bucket of the Amazon Linux 2023 package repositories, readable through the S3 endpoint.
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+  KmsDeletionWindowDays:
+    Type: Number
+    Description: Pending deletion window of the key in days (7 dev, 30 prod).
+    MinValue: 7
+    MaxValue: 30
+  EventArchiveRetentionDays:
+    Type: Number
+    Description: Retention of the event archive in days (14 dev, 30 prod).
+    MinValue: 1
+
+  # ---- Supplied at deploy time, never in the parameter file ----
+  SupportEmail:
+    Type: String
+    Description: Address that receives the alerts (GitHub environment secret SUPPORT_EMAIL). Never stored in a file or shown in an output.
+    NoEcho: true
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    ConstraintDescription: Must be an email address.
+  ArtifactsBucketName:
+    Type: String
+    Description: SAM artifacts bucket of the add-ons (read by the deploy script from SSM /addons/org/sam-artifacts/bucket-name). Only the prefix of this repository and environment is readable through the S3 endpoint.
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+
+Rules:
+  ProdKeepsLongKeyDeletionWindow:
+    RuleCondition: !Equals [!Ref EnvType, prod]
+    Assertions:
+      - Assert: !Equals [!Ref KmsDeletionWindowDays, 30]
+        AssertDescription: The prod key keeps the 30-day deletion window (KMS-02).
+
+Resources:
+  DataStack:
+    Type: AWS::CloudFormation::Stack
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      TemplateURL: nested/data.yaml
+      Parameters:
+        EnvType: !Ref EnvType
+        RegionCode: !Ref RegionCode
+        PermissionsBoundaryName: !Ref PermissionsBoundaryName
+        SupportEmail: !Ref SupportEmail
+        KmsDeletionWindowDays: !Ref KmsDeletionWindowDays
+        EventArchiveRetentionDays: !Ref EventArchiveRetentionDays
+
+  NetworkStack:
+    Type: AWS::CloudFormation::Stack
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      TemplateURL: nested/network.yaml
+      Parameters:
+        EnvType: !Ref EnvType
+        RegionCode: !Ref RegionCode
+        PermissionsBoundaryName: !Ref PermissionsBoundaryName
+        VpcCidr: !Ref VpcCidr
+        KeyArn: !GetAtt DataStack.Outputs.KeyArn
+        ArtifactsBucketName: !Ref ArtifactsBucketName
+        AmazonLinuxRepositoryBucketName: !Ref AmazonLinuxRepositoryBucketName
+
+Outputs:
+  VpcId:
+    Description: VPC of the instance backend.
+    Value: !GetAtt NetworkStack.Outputs.VpcId
+  PublicSubnetAId:
+    Description: Public subnet in zone a.
+    Value: !GetAtt NetworkStack.Outputs.PublicSubnetAId
+  PublicSubnetBId:
+    Description: Public subnet in zone b.
+    Value: !GetAtt NetworkStack.Outputs.PublicSubnetBId
+  PrivateSubnetAId:
+    Description: Private subnet in zone a.
+    Value: !GetAtt NetworkStack.Outputs.PrivateSubnetAId
+  PrivateSubnetBId:
+    Description: Private subnet in zone b.
+    Value: !GetAtt NetworkStack.Outputs.PrivateSubnetBId
+  S3EndpointId:
+    Description: S3 gateway endpoint.
+    Value: !GetAtt NetworkStack.Outputs.S3EndpointId
+  DynamoDbEndpointId:
+    Description: DynamoDB gateway endpoint.
+    Value: !GetAtt NetworkStack.Outputs.DynamoDbEndpointId
+  NatGatewayId:
+    Description: NAT gateway of the stack (prod); "none" in dev.
+    Value: !GetAtt NetworkStack.Outputs.NatGatewayId
+  SwitchFunctionName:
+    Description: NAT switch function (dev); "none" in prod.
+    Value: !GetAtt NetworkStack.Outputs.SwitchFunctionName
+  SwitchDlqName:
+    Description: NAT switch dead-letter queue name (dev); "none" in prod.
+    Value: !GetAtt NetworkStack.Outputs.SwitchDlqName
+  KeyArn:
+    Description: Customer managed key of the data stack.
+    Value: !GetAtt DataStack.Outputs.KeyArn
+  HistoryTableName:
+    Description: History table name.
+    Value: !GetAtt DataStack.Outputs.HistoryTableName
+  HistoryTableArn:
+    Description: History table ARN.
+    Value: !GetAtt DataStack.Outputs.HistoryTableArn
+  EventBusName:
+    Description: Event bus name.
+    Value: !GetAtt DataStack.Outputs.EventBusName
+  EventBusArn:
+    Description: Event bus ARN.
+    Value: !GetAtt DataStack.Outputs.EventBusArn
+  HistoryQueueUrl:
+    Description: History queue URL.
+    Value: !GetAtt DataStack.Outputs.HistoryQueueUrl
+  HistoryQueueArn:
+    Description: History queue ARN.
+    Value: !GetAtt DataStack.Outputs.HistoryQueueArn
+  HistoryQueueName:
+    Description: History queue name.
+    Value: !GetAtt DataStack.Outputs.HistoryQueueName
+  HistoryDlqName:
+    Description: History dead-letter queue name.
+    Value: !GetAtt DataStack.Outputs.HistoryDlqName
+  EventsDlqName:
+    Description: Events dead-letter queue name.
+    Value: !GetAtt DataStack.Outputs.EventsDlqName
+  AlertsTopicArn:
+    Description: Alerts topic ARN.
+    Value: !GetAtt DataStack.Outputs.AlertsTopicArn

@@ -1,104 +1,75 @@
 name: AWS CI
 
-# Quality gate of the AWS root: the Python code of core/calculator_core and aws/src (calculator_aws
-# and natswitch), plus (task 9.2, added later as a second job) the infrastructure templates.
-# Runs on pushes to develop and main, and on pull requests only through the call from ci.yml.
-# Runs the same commands as the local development loop. No environment and no secrets (S-01, S-02).
+# Quality gate of the AWS root: the Python code (core/calculator_core and aws/src), the CloudFormation and SAM
+# templates (offline) and the deploy scripts with their tests. No AWS credentials, no environment, no secrets
+# (S-01, S-02). The organization rules scan of the templates runs on its own, in custom-rules-scan.yml.
+# ci.yml calls it (pull requests, and the deploy workflows through ci.yml); it has no trigger of its own.
+# Every job only sets up Python and calls `bash scripts/ci_local.sh <job>`; the commands and the pinned tool
+# environments (hash-locked cfn-lint and SAM CLI) live in that script and in aws/scripts/locks.
 on:
-  push:
-    branches:
-      - develop
-      - main
-    paths:
-      - 'core/**'
-      - 'aws/**'
-      - '.github/workflows/aws-ci.yml'
   workflow_call:
 
 permissions:
   contents: read
 
-env:
-  PYTHON_VERSION: "3.14"
+# Every run gets its own group from the run id: it never waits for, never replaces and is never
+# cancelled by another run, so no pending push or deploy run is dropped. On pull requests ci.yml
+# calls this workflow, and a newer push to the pull request cancels that whole run.
+concurrency:
+  group: aws-ci-run-${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   python:
-    name: "Python (${{ matrix.project }}: lint, types, layers, tests)"
+    name: AWS Python (lint, types, layers, tests)
+    if: vars.RUN_CI_ON_GITHUB != 'false' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - project: core
-            directory: core/calculator_core
-          - project: aws
-            directory: aws/src
-    defaults:
-      run:
-        shell: bash
-        working-directory: ${{ matrix.directory }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Setup tools
+        uses: ./.github/actions/setup-iac
+
+      - name: Python checks
+        run: bash scripts/ci_local.sh python
+
+  cloudformation:
+    name: AWS CloudFormation (cfn-lint, sam validate, build, template tests)
+    if: vars.RUN_CI_ON_GITHUB != 'false' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: |
-            core/calculator_core/requirements.txt
-            core/calculator_core/pyproject.toml
-            aws/src/requirements.txt
-            aws/src/pyproject.toml
+          persist-credentials: false
 
-      # The core is a package: runtime pins from requirements.txt, then an editable install with
-      # the dev extra (same as the local setup).
-      - name: Install dependencies (core)
-        if: matrix.project == 'core'
-        run: |
-          python -m pip install --require-hashes -r requirements.txt
-          python -m pip install -e ".[dev]"
+      - name: Setup tools
+        uses: ./.github/actions/setup-iac
 
-      # aws/src is not a package: runtime pins from requirements.txt, then the dev extra of its
-      # pyproject.toml installed as plain requirements. calculator_core is read from the
-      # repository through pythonpath and mypy_path.
-      - name: Install dependencies (aws)
-        if: matrix.project == 'aws'
-        run: |
-          python -m pip install --require-hashes -r requirements.txt
-          python - > "$RUNNER_TEMP/dev-requirements.txt" <<'PY'
-          import tomllib
+      # The tags of every parameter file must carry the name of this repository (no AWS call).
+      - name: CloudFormation checks
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: bash scripts/ci_local.sh cloudformation
 
-          with open("pyproject.toml", "rb") as handle:
-              data = tomllib.load(handle)
-          print("\n".join(data["project"]["optional-dependencies"]["dev"]))
-          PY
-          python -m pip install -r "$RUNNER_TEMP/dev-requirements.txt"
+  scripts:
+    name: AWS scripts (ruff, mypy, pytest, workflow lock tests, instance assets)
+    if: vars.RUN_CI_ON_GITHUB != 'false' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Ruff check
-        run: ruff check .
+      - name: Setup tools
+        uses: ./.github/actions/setup-iac
 
-      - name: Ruff format check
-        run: ruff format --check .
-
-      - name: Mypy (strict, configured in pyproject.toml)
-        run: mypy
-
-      - name: Import Linter (layers)
-        run: lint-imports
-
-      # Includes the contract tests (both path prefixes, error bodies) and the overall gate of 85 %.
-      - name: Pytest (coverage gate 85 %)
-        run: pytest
-
-      # Domain and use cases are held to 100 % by the same coverage data.
-      - name: Coverage gate 100 % (domain and use cases)
-        if: matrix.project == 'core'
-        run: >-
-          python -m coverage report
-          --include="*/calculator_core/domain/*,*/calculator_core/application/use_cases/*"
-          --fail-under=100 --skip-covered
+      - name: Scripts checks
+        run: bash scripts/ci_local.sh scripts

@@ -1,0 +1,129 @@
+{
+  "description": "Stack registry of this repository: two root stacks per environment (foundation, then app), each with nested stacks in deploy order. Static values live only in parameters/<env>-us-east-2.json (one file, each root takes the names it declares). Values between nested stacks are passed as parameters by the root template; values from the foundation root to the app root are read from the foundation outputs by the deploy script and passed as typed app parameters (no exports and no cross-stack imports). NatGatewayId, SwitchFunctionName and SwitchDlqName hold the sentinel \"none\" in the environment that does not create them. mustNotExist names must be absent before the first deploy of an environment (checked only while the root stack does not exist).",
+  "repository": "over-engineered-simple-calculator-instance-version",
+  "artifactsBucketParameter": "/addons/org/sam-artifacts/bucket-name",
+  "artifactsPrefixPattern": "{repository}/{env}",
+  "albAccessLogsBucketParameter": null,
+  "roots": {
+    "foundation": {
+      "template": "templates/root-foundation.yaml",
+      "runtimeParameters": [
+        "SupportEmail",
+        "ArtifactsBucketName"
+      ],
+      "nestedStacks": [
+        {
+          "logicalId": "DataStack",
+          "template": "templates/nested/data.yaml"
+        },
+        {
+          "logicalId": "NetworkStack",
+          "template": "templates/nested/network.yaml",
+          "sam": true
+        }
+      ],
+      "outputs": [
+        "VpcId",
+        "PublicSubnetAId",
+        "PublicSubnetBId",
+        "PrivateSubnetAId",
+        "PrivateSubnetBId",
+        "S3EndpointId",
+        "DynamoDbEndpointId",
+        "NatGatewayId",
+        "SwitchFunctionName",
+        "SwitchDlqName",
+        "KeyArn",
+        "HistoryTableName",
+        "HistoryTableArn",
+        "EventBusName",
+        "EventBusArn",
+        "HistoryQueueUrl",
+        "HistoryQueueArn",
+        "HistoryQueueName",
+        "HistoryDlqName",
+        "EventsDlqName",
+        "AlertsTopicArn"
+      ]
+    },
+    "app": {
+      "template": "templates/root-app.yaml",
+      "runtimeParameters": [
+        "ArtifactsBucketName",
+        "BundleKey",
+        "BundleSha256",
+        "AllowedOrigin",
+        "CognitoUserPoolId",
+        "CognitoAppClientId"
+      ],
+      "nestedStacks": [
+        {
+          "logicalId": "AppStack",
+          "template": "templates/nested/app.yaml"
+        }
+      ]
+    }
+  },
+  "environments": {
+    "dev": {
+      "region": "us-east-2",
+      "parameters": "parameters/dev-us-east-2.json",
+      "rootStacks": {
+        "foundation": "stk-useast2-oecalc-instance-foundation-dev",
+        "app": "stk-useast2-oecalc-instance-app-dev"
+      }
+    },
+    "prod": {
+      "region": "us-east-2",
+      "parameters": "parameters/prod-us-east-2.json",
+      "rootStacks": {
+        "foundation": "stk-useast2-oecalc-instance-foundation-prod",
+        "app": "stk-useast2-oecalc-instance-app-prod"
+      }
+    }
+  },
+  "certificateParameter": {
+    "dev": "/oecalc/dev/api-certificate-arn",
+    "prod": "/oecalc/prod/api-certificate-arn"
+  },
+  "apiContractParameters": {
+    "dev": [
+      "/oecalc/dev/api-backends/instance/dns-name",
+      "/oecalc/dev/api-backends/instance/hosted-zone-id"
+    ],
+    "prod": [
+      "/oecalc/prod/api-backends/instance/dns-name",
+      "/oecalc/prod/api-backends/instance/hosted-zone-id"
+    ]
+  },
+  "webAclArnParameter": {
+    "dev": null,
+    "prod": null
+  },
+  "mustNotExist": {
+    "dev": {
+      "ssmParameters": [
+        "/oecalc/dev/api-backends/instance/dns-name",
+        "/oecalc/dev/api-backends/instance/hosted-zone-id"
+      ],
+      "kmsAliases": [
+        "alias/kms-useast2-oecalc-instance-dev"
+      ]
+    },
+    "prod": {
+      "ssmParameters": [
+        "/oecalc/prod/api-backends/instance/dns-name",
+        "/oecalc/prod/api-backends/instance/hosted-zone-id"
+      ],
+      "kmsAliases": [
+        "alias/kms-useast2-oecalc-instance-prod"
+      ]
+    }
+  },
+  "prodStackPolicies": {
+    "foundation": {
+      "root": "stack-policy-foundation-prod.json",
+      "DataStack": "stack-policy-data-prod.json"
+    }
+  }
+}

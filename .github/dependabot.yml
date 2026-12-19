@@ -13,12 +13,15 @@ updates:
   # Core: runtime pins (requirements.txt) and the dev extra of pyproject.toml.
   # AWS root: runtime pins (requirements.txt) and the dev extra of pyproject.toml.
   # Diagram builders and their tests: pinned dev tools (scripts/requirements-dev.txt).
+  # Deploy scripts: pins of aws/scripts and the hash-pinned tool locks (aws/scripts/locks).
   - package-ecosystem: pip
     directories:
       - /core/calculator_core
       - /aws/src
       - /scripts
       - /aws/src/natswitch
+      - /aws/scripts
+      - /aws/scripts/locks
     groups:
       security:
         applies-to: security-updates

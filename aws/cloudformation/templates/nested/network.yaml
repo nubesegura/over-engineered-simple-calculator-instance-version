@@ -16,14 +16,22 @@ Parameters:
     Type: String
     Description: Region of the stack without dashes (for example useast2); the region segment of every name.
     AllowedPattern: "^[a-z]{2}[a-z]+[0-9]$"
+  PermissionsBoundaryName:
+    Type: String
+    Description: Name of the baseline IAM permissions boundary policy attached to every role.
+    AllowedPattern: ^iamp-[a-z0-9]+-baseline-boundary-org$
   VpcCidr:
     Type: String
     Description: IPv4 range of the VPC, a /24 registered in the IP plan (10.51.0.0/24 dev, 10.52.0.0/24 prod); split in four /26 subnets.
     AllowedPattern: "^10\\.[0-9]{1,3}\\.[0-9]{1,3}\\.0/24$"
     ConstraintDescription: Must be a /24 block that ends in .0/24.
+  KeyArn:
+    Type: String
+    Description: Customer managed key of the data stack (output of the Data nested stack); encrypts the prod flow log group (VPC-01, closes DEV-12).
+    AllowedPattern: "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$"
   ArtifactsBucketName:
     Type: String
-    Description: SAM artifacts bucket of the accounts baseline (GitHub environment variable ARTIFACTS_BUCKET_NAME). Only the prefix of this repository and environment is readable through the S3 endpoint.
+    Description: SAM artifacts bucket of the accounts baseline (read at run time by the deploy script from SSM /addons/org/sam-artifacts/bucket-name). Only the prefix of this repository and environment is readable through the S3 endpoint.
     AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
   AmazonLinuxRepositoryBucketName:
     Type: String
@@ -298,7 +306,7 @@ Resources:
               - dynamodb:PutItem
               - dynamodb:GetItem
               - dynamodb:Query
-            # Table name built (the data stack is deployed after this one and never imported here).
+            # Table name built from the name pattern (not read from the data stack).
             Resource:
               - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/tb-${RegionCode}-oecalc-instance-history-${EnvType}"
               - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/tb-${RegionCode}-oecalc-instance-history-${EnvType}/index/*"
@@ -378,14 +386,10 @@ Resources:
   FlowLogGroup:
     Type: AWS::Logs::LogGroup
     Condition: IsProd
-    Metadata:
-      checkov:
-        skip:
-          - id: CKV_AWS_158
-            comment: The customer managed key belongs to the data stack, which is deployed after this stack and deleted before it, so this stack cannot import it. Accepted deviation DEV-12 (default encryption on this prod log group, requirement 10.6).
     Properties:
       LogGroupName: !Sub "lg-${RegionCode}-oecalc-instance-flowlogs-${EnvType}"
       RetentionInDays: 90
+      KmsKeyId: !Ref KeyArn
       Tags:
         - Key: team-owner
           Value: nube-segura
@@ -404,7 +408,7 @@ Resources:
     Properties:
       RoleName: !Sub "iamr-${RegionCode}-oecalc-instance-flowlogs-${EnvType}"
       Description: Lets VPC flow logs write to the flow log group of this stack.
-      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/iamp-${RegionCode}-baseline-boundary-${EnvType}"
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${PermissionsBoundaryName}"
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -553,7 +557,7 @@ Resources:
     Properties:
       RoleName: !Sub "iamr-${RegionCode}-oecalc-instance-natswitch-${EnvType}"
       Description: Lets the NAT switch function manage the dev NAT gateway and the default route of the private route table.
-      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/iamp-${RegionCode}-baseline-boundary-${EnvType}"
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${PermissionsBoundaryName}"
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -660,7 +664,7 @@ Resources:
     Properties:
       FunctionName: !Sub "fnc-${RegionCode}-oecalc-instance-natswitch-${EnvType}"
       Description: Creates or deletes the dev NAT gateway and its default route; also the handler of the network stack custom resource.
-      CodeUri: ../../src/natswitch
+      CodeUri: ../../../src/natswitch
       Handler: handler.handler
       Runtime: python3.14
       Architectures:
@@ -704,7 +708,7 @@ Resources:
     Properties:
       RoleName: !Sub "iamr-${RegionCode}-oecalc-instance-natsched-${EnvType}"
       Description: Lets EventBridge Scheduler invoke the NAT switch function and write to its dead-letter queue.
-      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/iamp-${RegionCode}-baseline-boundary-${EnvType}"
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${PermissionsBoundaryName}"
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -826,63 +830,36 @@ Outputs:
   VpcId:
     Description: VPC of the instance backend.
     Value: !Ref Vpc
-    Export:
-      Name: !Sub "${AWS::StackName}-VpcId"
   PublicSubnetAId:
     Description: Public subnet in zone a (load balancer node and, in prod, the NAT gateway).
     Value: !Ref PublicSubnetA
-    Export:
-      Name: !Sub "${AWS::StackName}-PublicSubnetAId"
   PublicSubnetBId:
     Description: Public subnet in zone b (load balancer node).
     Value: !Ref PublicSubnetB
-    Export:
-      Name: !Sub "${AWS::StackName}-PublicSubnetBId"
   PrivateSubnetAId:
     Description: Private subnet in zone a (instances).
     Value: !Ref PrivateSubnetA
-    Export:
-      Name: !Sub "${AWS::StackName}-PrivateSubnetAId"
   PrivateSubnetBId:
     Description: Private subnet in zone b (instances).
     Value: !Ref PrivateSubnetB
-    Export:
-      Name: !Sub "${AWS::StackName}-PrivateSubnetBId"
   PrivateRouteTableId:
     Description: Private route table (both private subnets).
     Value: !Ref PrivateRouteTable
-    Export:
-      Name: !Sub "${AWS::StackName}-PrivateRouteTableId"
   S3EndpointId:
     Description: S3 gateway endpoint (aws:SourceVpce of the instance role).
     Value: !Ref S3Endpoint
-    Export:
-      Name: !Sub "${AWS::StackName}-S3EndpointId"
   DynamoDbEndpointId:
     Description: DynamoDB gateway endpoint (aws:SourceVpce of the instance role).
     Value: !Ref DynamoDbEndpoint
-    Export:
-      Name: !Sub "${AWS::StackName}-DynamoDbEndpointId"
   NatEipAllocationId:
     Description: Elastic IP allocation of the NAT gateway.
     Value: !GetAtt NatEip.AllocationId
-    Export:
-      Name: !Sub "${AWS::StackName}-NatEipAllocationId"
   NatGatewayId:
-    Description: NAT gateway of the stack (prod only; the dev gateway belongs to the switch function).
-    Condition: IsProd
-    Value: !Ref NatGateway
-    Export:
-      Name: !Sub "${AWS::StackName}-NatGatewayId"
+    Description: NAT gateway of the stack (prod only; "none" in dev, where the gateway belongs to the switch function).
+    Value: !If [IsProd, !Ref NatGateway, none]
   SwitchFunctionName:
-    Description: NAT switch function (dev only; alarm dimension and deploy workflow invoke).
-    Condition: IsDev
-    Value: !Ref SwitchFunction
-    Export:
-      Name: !Sub "${AWS::StackName}-SwitchFunctionName"
+    Description: NAT switch function (dev only; "none" in prod; alarm dimension and deploy workflow invoke).
+    Value: !If [IsDev, !Ref SwitchFunction, none]
   SwitchDlqName:
-    Description: NAT switch dead-letter queue name (dev only; alarm dimension).
-    Condition: IsDev
-    Value: !GetAtt SwitchDlq.QueueName
-    Export:
-      Name: !Sub "${AWS::StackName}-SwitchDlqName"
+    Description: NAT switch dead-letter queue name (dev only; "none" in prod; alarm dimension).
+    Value: !If [IsDev, !GetAtt SwitchDlq.QueueName, none]
