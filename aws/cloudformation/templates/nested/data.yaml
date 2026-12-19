@@ -14,6 +14,10 @@ Parameters:
     Type: String
     Description: Region of the stack without dashes (for example useast2); the region segment of every name.
     AllowedPattern: "^[a-z]{2}[a-z]+[0-9]$"
+  PermissionsBoundaryName:
+    Type: String
+    Description: Name of the baseline IAM permissions boundary policy attached to every role.
+    AllowedPattern: ^iamp-[a-z0-9]+-baseline-boundary-org$
   SupportEmail:
     Type: String
     Description: Address that receives the alerts. Passed by the deploy workflow from a secret; never stored in a file or shown in an output.
@@ -360,7 +364,7 @@ Resources:
     Properties:
       RoleName: !Sub "iamr-${RegionCode}-oecalc-instance-backup-${EnvType}"
       Description: Lets AWS Backup protect the history table of this stack.
-      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/iamp-${RegionCode}-baseline-boundary-${EnvType}"
+      PermissionsBoundary: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${PermissionsBoundaryName}"
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -845,60 +849,36 @@ Outputs:
   KeyArn:
     Description: Customer managed key of the stack.
     Value: !If [IsProd, !GetAtt KeyProd.Arn, !GetAtt KeyDev.Arn]
-    Export:
-      Name: !Sub "${AWS::StackName}-KeyArn"
   KeyAliasName:
     Description: Alias of the key.
     Value: !Ref KeyAlias
-    Export:
-      Name: !Sub "${AWS::StackName}-KeyAliasName"
   HistoryTableName:
     Description: History table name.
     Value: !Ref HistoryTable
-    Export:
-      Name: !Sub "${AWS::StackName}-HistoryTableName"
   HistoryTableArn:
     Description: History table ARN.
     Value: !GetAtt HistoryTable.Arn
-    Export:
-      Name: !Sub "${AWS::StackName}-HistoryTableArn"
   EventBusName:
     Description: Event bus name.
     Value: !Ref EventBus
-    Export:
-      Name: !Sub "${AWS::StackName}-EventBusName"
   EventBusArn:
     Description: Event bus ARN.
     Value: !GetAtt EventBus.Arn
-    Export:
-      Name: !Sub "${AWS::StackName}-EventBusArn"
   HistoryQueueUrl:
     Description: History queue URL.
     Value: !Ref HistoryQueue
-    Export:
-      Name: !Sub "${AWS::StackName}-HistoryQueueUrl"
   HistoryQueueArn:
     Description: History queue ARN.
     Value: !GetAtt HistoryQueue.Arn
-    Export:
-      Name: !Sub "${AWS::StackName}-HistoryQueueArn"
   HistoryQueueName:
     Description: History queue name (alarm dimension).
     Value: !GetAtt HistoryQueue.QueueName
-    Export:
-      Name: !Sub "${AWS::StackName}-HistoryQueueName"
   HistoryDlqName:
     Description: History dead-letter queue name (alarm dimension).
     Value: !GetAtt HistoryDlq.QueueName
-    Export:
-      Name: !Sub "${AWS::StackName}-HistoryDlqName"
   EventsDlqName:
     Description: Events dead-letter queue name (alarm dimension).
     Value: !GetAtt EventsDlq.QueueName
-    Export:
-      Name: !Sub "${AWS::StackName}-EventsDlqName"
   AlertsTopicArn:
     Description: Alerts topic ARN.
     Value: !Ref AlertsTopic
-    Export:
-      Name: !Sub "${AWS::StackName}-AlertsTopicArn"

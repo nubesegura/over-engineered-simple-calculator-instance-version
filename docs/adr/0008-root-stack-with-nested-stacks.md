@@ -1,6 +1,8 @@
 # ADR 0008: One root stack per environment with the network, data and app stacks nested
 
-Status: Accepted (owner approval 2026-11-16 after the cloud design review of the same day; stage 7 of spec 001, requirements
+Status: Superseded by ADR 0009 (two root stacks, 2026-12-19).
+
+Original status: Accepted (owner approval 2026-11-16 after the cloud design review of the same day; stage 7 of spec 001, requirements
 Amendment 4, constitution v2.0.0 section 3.2). Changes the deployment unit of ADR 0004 and the stack ordering of ADR 0007; keeps both.
 
 ## Context

@@ -1,21 +1,46 @@
 {
  "title": "Instance version: GitHub Actions pipelines",
- "subtitle": "Four workflows are in the repository: the quality gates ci.yml and aws-ci.yml, the custom rules scan and the security scan. The deploy and destroy workflows are planned and not in the repository yet, so nothing is deployed.",
- "asOf": "2026-12-13",
- "source": ".github/workflows/ci.yml, aws-ci.yml, custom-rules-scan.yml and security-scan.yml, with the helper code of .github/security-scan/ (working tree based on develop)",
+ "subtitle": "Eight workflows: the CI gate (ci.yml with aws-ci.yml), the deploy workflows for dev and prod with the reusable deploy.yml, the dev destroy, the custom rules scan and the security scan. The deploy and destroy workflows are built but have not run: nothing is deployed.",
+ "asOf": "2026-12-19",
+ "source": ".github/workflows/*.yml, .github/actions/*/action.yml, scripts/ci_local.sh and aws/scripts (working tree of feature/004-cloudformation-deploy-pipeline, not committed)",
  "files": {
   "ci.yml": {
-   "role": "Top-level gate of a pull request: governance checks, the docs check of the diagram builders and the Python gate of aws-ci.yml. A newer commit on the same pull request cancels the older run. A called run has its own unique concurrency group, so a direct run of ci.yml never cancels it; it still ends when its caller run is canceled. Accepts workflow_call so the planned deploy workflows can use it as a gate.",
+   "role": "Top-level quality gate: governance, workflow lint and the docs check, and it calls aws-ci.yml. Runs on pull requests and as the gate of the deploy workflows, so each gate runs once per event. Every job only sets up its tools and calls bash scripts/ci_local.sh <job>. The jobs are skipped when the repository variable RUN_CI_ON_GITHUB is 'false', except in a manual deploy run. A newer commit on the same pull request cancels the older run; a called run has its own group.",
    "triggers": [
     "pull request to develop or main",
-    "workflow_call (no caller in the repository yet)"
+    "workflow_call from deploy-dev.yml and deploy-prod.yml"
    ]
   },
   "aws-ci.yml": {
-   "role": "Python quality gate of core/calculator_core and aws/src. Pull requests reach it only through the call from ci.yml, so it runs once per pull request. A called run ends when its ci.yml run is canceled; push runs have no concurrency group, so none cancels another.",
+   "role": "Quality gate of the AWS root: the Python code (core and aws/src), the CloudFormation templates offline and the deploy scripts. Three parallel jobs, each calling bash scripts/ci_local.sh <job>. No trigger of its own; each run has its own concurrency group.",
    "triggers": [
-    "push to develop or main (core/**, aws/** or the file itself)",
     "workflow_call from ci.yml"
+   ]
+  },
+  "deploy.yml": {
+   "role": "Reusable deploy of one whole environment: guards, offline build, front checks with the OIDC login, cfn_deploy.py (bundle, foundation and app change sets with the guard, NAT steps), smoke test and the dev rehearsal of the prod stack policies. Modes deploy, review-only and evidence (dev only); the review modes execute nothing. Built, not run yet: nothing is deployed.",
+   "triggers": [
+    "workflow_call from deploy-dev.yml (dev) and deploy-prod.yml (prod)"
+   ]
+  },
+  "deploy-dev.yml": {
+   "role": "Deploys dev: runs ci.yml as the gate, then deploy.yml with environment dev. A push deploys only when RUN_CI_ON_GITHUB is not 'false' and DEPLOY_ON_PUSH is 'true'; a manual run always runs the gate and the deploy.",
+   "triggers": [
+    "push to develop (only with DEPLOY_ON_PUSH 'true')",
+    "manual, input mode: deploy, review-only or evidence"
+   ]
+  },
+  "deploy-prod.yml": {
+   "role": "Deploys prod: runs ci.yml as the gate, then deploy.yml with environment prod in mode deploy. Same push switches as dev. The prod GitHub environment is the manual approval gate, as the comment of deploy.yml says.",
+   "triggers": [
+    "push to main (only with DEPLOY_ON_PUSH 'true')",
+    "manual (no inputs)"
+   ]
+  },
+  "destroy-dev.yml": {
+   "role": "Manual teardown of dev only: mode plan (default) lists what would go; mode destroy needs the repository name in confirm. Runs only from develop. No destroy workflow exists for prod.",
+   "triggers": [
+    "manual, inputs mode (plan or destroy) and confirm"
    ]
   },
   "custom-rules-scan.yml": {
@@ -40,8 +65,8 @@
    "file": "ci.yml",
    "job": "governance",
    "name": "Governance and data leaks",
-   "meta": "ubuntu-latest, 10 min, no secrets, no AWS access",
-   "summary": "Checks the versioned files of the repository for wrong tags, leaked data and unsafe workflow settings.",
+   "meta": "ubuntu-latest, 10 min, no environment, no secrets, no AWS access; runs if the repository variable RUN_CI_ON_GITHUB is not 'false' (a manual deploy run ignores it)",
+   "summary": "Runs bash scripts/ci_local.sh governance: checks the versioned files for wrong tags, leaked data and unsafe workflow settings.",
    "tasks": [
     {
      "t": "Check out repository",
@@ -51,38 +76,75 @@
      ]
     },
     {
+     "t": "Set up Python 3.14",
+     "do": "Composite action setup-iac: reads PYTHON_VERSION (3.14) from scripts/ci/versions.env and installs that Python.",
+     "steps": [
+      "Setup tools"
+     ]
+    },
+    {
      "t": "Check repo-name tag value",
      "do": "Every literal repo-name value in versioned files under aws must equal the repository name; references resolved at deploy time are ignored.",
      "steps": [
-      "The repo-name tag value equals the repository name"
+      "Governance checks"
      ]
     },
     {
      "t": "Forbid shell tracing",
      "do": "No shell tracing (the xtrace option, set or passed to bash) in .github, scripts, aws/scripts, aws/instance or any .sh file.",
      "steps": [
-      "No stop-gap debug tracing in workflows or scripts"
+      "Governance checks"
      ]
     },
     {
      "t": "Scan for ids and emails",
      "do": "No account id, full ARN or email address in any versioned file; documentation placeholders are allowed. Reports file and line only.",
      "steps": [
-      "No account id, full ARN or email address in versioned files"
+      "Governance checks"
      ]
     },
     {
      "t": "Check local folders untracked",
      "do": "specs, *-related-docs and every ignored file must not be tracked by git.",
      "steps": [
-      "Local working folders are not tracked"
+      "Governance checks"
      ]
     },
     {
      "t": "Check action pins and triggers",
-     "do": "Every action uses a 40-character SHA; ci.yml and aws-ci.yml have no environment, secrets, OIDC token permission or risky triggers.",
+     "do": "Every remote action in workflows and composite actions uses a 40-character SHA; ci.yml and aws-ci.yml have no environment, secrets, OIDC token permission or risky triggers.",
      "steps": [
-      "Every action is pinned by commit SHA and CI files keep the safe triggers"
+      "Governance checks"
+     ]
+    }
+   ]
+  },
+  "lint": {
+   "file": "ci.yml",
+   "job": "actionlint",
+   "name": "Workflow lint (actionlint)",
+   "meta": "ubuntu-latest, 10 min, no environment, no secrets, no AWS access; runs if the repository variable RUN_CI_ON_GITHUB is not 'false' (a manual deploy run ignores it)",
+   "summary": "Runs bash scripts/ci_local.sh actionlint: lints every workflow, with shellcheck on each run block.",
+   "tasks": [
+    {
+     "t": "Check out repository",
+     "do": "Checks out the code without keeping the token.",
+     "steps": [
+      "Checkout repository"
+     ]
+    },
+    {
+     "t": "Install actionlint (checksum)",
+     "do": "Downloads the actionlint release pinned in scripts/ci/versions.env and checks its SHA-256 before use.",
+     "steps": [
+      "actionlint"
+     ]
+    },
+    {
+     "t": "Lint workflows and run blocks",
+     "do": "actionlint on .github/workflows; the preinstalled shellcheck checks every run block.",
+     "steps": [
+      "actionlint"
      ]
     }
    ]
@@ -91,36 +153,42 @@
    "file": "ci.yml",
    "job": "docs",
    "name": "Docs: diagrams and lint",
-   "meta": "ubuntu-latest, 10 min, Python 3.14, no secrets, no AWS access",
-   "summary": "Checks that every versioned diagram builder reproduces its committed output and that the scripts pass Ruff.",
+   "meta": "ubuntu-latest, 10 min, Python 3.14, no environment, no secrets, no AWS access; runs if the repository variable RUN_CI_ON_GITHUB is not 'false' (a manual deploy run ignores it)",
+   "summary": "Runs bash scripts/ci_local.sh docs: every versioned diagram builder must reproduce its committed output, and the scripts pass Ruff.",
    "tasks": [
     {
-     "t": "Check out and set up Python",
-     "do": "Checks out without keeping the token and installs Python 3.14 with the pip cache of scripts/requirements-dev.txt.",
+     "t": "Check out repository",
+     "do": "Checks out the code without keeping the token.",
      "steps": [
-      "Checkout repository",
-      "Set up Python"
+      "Checkout repository"
      ]
     },
     {
-     "t": "Install pinned tools",
-     "do": "pip install of scripts/requirements-dev.txt: pytest, Ruff and PyYAML, pinned with ==.",
+     "t": "Set up Python 3.14",
+     "do": "Composite action setup-iac: reads PYTHON_VERSION (3.14) from scripts/ci/versions.env and installs that Python.",
      "steps": [
-      "Install dependencies"
+      "Setup tools"
+     ]
+    },
+    {
+     "t": "Create the docs environment",
+     "do": "A virtual environment with scripts/requirements-dev.txt (pytest, Ruff, PyYAML).",
+     "steps": [
+      "Docs checks"
      ]
     },
     {
      "t": "Lint and format with Ruff",
-     "do": "ruff check scripts and ruff format --check scripts (line 100, Python 3.14; the vendored drawio_lib.py is excluded).",
+     "do": "ruff check scripts and ruff format --check scripts.",
      "steps": [
-      "Ruff (lint and format)"
+      "Docs checks"
      ]
     },
     {
      "t": "Check diagrams are up to date",
-     "do": "pytest scripts/tests runs every builder with --check: the workflows page and the two draw.io diagrams must equal the committed files byte for byte, and an unknown flag must be rejected. No browser and no PNG export.",
+     "do": "pytest scripts/tests runs every builder with --check: the workflows page and the two draw.io diagrams must equal the committed files byte for byte.",
      "steps": [
-      "Pytest (diagram builders --check)"
+      "Docs checks"
      ]
     }
    ]
@@ -128,70 +196,482 @@
   "py": {
    "file": "aws-ci.yml",
    "job": "python",
-   "name": "Python gate (core + aws)",
-   "meta": "matrix of 2 in parallel: core (core/calculator_core) and aws (aws/src); fail-fast off; ubuntu-latest, 20 min, Python 3.14",
-   "summary": "Runs lint, types, layers and tests twice in parallel, once per project folder. One failing project does not cancel the other.",
+   "name": "Python (core + aws)",
+   "meta": "ubuntu-latest, 20 min, Python 3.14, no environment, no secrets, no AWS access; runs if the repository variable RUN_CI_ON_GITHUB is not 'false' (a manual deploy run ignores it)",
+   "summary": "Runs bash scripts/ci_local.sh python: lint, types, layers and tests of core/calculator_core, then the same of aws/src, one after the other. A failure in core stops the job before aws.",
    "tasks": [
     {
-     "t": "Check out and set up Python",
-     "do": "Checks out without keeping the token and installs Python 3.14 with the pip cache.",
+     "t": "Check out repository",
+     "do": "Checks out the code without keeping the token.",
      "steps": [
-      "Checkout repository",
-      "Set up Python"
+      "Checkout repository"
      ]
     },
     {
-     "t": "Install dependencies (core)",
-     "do": "pip install --require-hashes of requirements.txt, then an editable install with the dev extra.",
+     "t": "Set up Python 3.14",
+     "do": "Composite action setup-iac: reads PYTHON_VERSION (3.14) from scripts/ci/versions.env and installs that Python.",
      "steps": [
-      "Install dependencies (core)"
-     ],
-     "if": "matrix project is core"
+      "Setup tools"
+     ]
     },
     {
-     "t": "Install dependencies (aws)",
-     "do": "pip install --require-hashes of requirements.txt, then the dev extra read from pyproject.toml.",
+     "t": "Create core and aws envs",
+     "do": "Hash-locked runtime pins (--require-hashes), then the dev extra of each pyproject.toml.",
      "steps": [
-      "Install dependencies (aws)"
-     ],
-     "if": "matrix project is aws"
+      "Python checks"
+     ]
     },
     {
      "t": "Lint and format with Ruff",
-     "do": "ruff check . and ruff format --check . in the project folder.",
+     "do": "ruff check . and ruff format --check . in each project folder.",
      "steps": [
-      "Ruff check",
-      "Ruff format check"
+      "Python checks"
      ]
     },
     {
      "t": "Check types with mypy",
-     "do": "mypy strict with the settings of pyproject.toml; the aws project also covers natswitch and export_openapi.py.",
+     "do": "mypy strict with the settings of each pyproject.toml.",
      "steps": [
-      "Mypy (strict, configured in pyproject.toml)"
+      "Python checks"
      ]
     },
     {
      "t": "Check import layers",
-     "do": "lint-imports with the .importlinter contracts of the project.",
+     "do": "lint-imports with the .importlinter contracts of each project.",
      "steps": [
-      "Import Linter (layers)"
+      "Python checks"
      ]
     },
     {
      "t": "Run pytest, coverage 85%",
-     "do": "pytest with --cov-fail-under=85; core includes the contract tests, aws includes calculator_aws and natswitch.",
+     "do": "pytest with the 85 % coverage gate; core includes the contract tests.",
      "steps": [
-      "Pytest (coverage gate 85 %)"
+      "Python checks"
      ]
     },
     {
      "t": "Check 100% core coverage",
-     "do": "coverage report must be 100 % for domain and use cases, using the same data.",
+     "do": "coverage report must be 100 % for the domain and use cases of core, from the same data.",
      "steps": [
-      "Coverage gate 100 % (domain and use cases)"
+      "Python checks"
+     ]
+    }
+   ]
+  },
+  "cfn": {
+   "file": "aws-ci.yml",
+   "job": "cloudformation",
+   "name": "CloudFormation (offline)",
+   "meta": "ubuntu-latest, 20 min, Python 3.14, no environment, no secrets, no AWS access (dummy credentials, no AWS call); runs if the repository variable RUN_CI_ON_GITHUB is not 'false' (a manual deploy run ignores it)",
+   "summary": "Runs bash scripts/ci_local.sh cloudformation: lint, validate and build the root and nested templates offline, run the template tests and check the repo-name tag of the parameter files.",
+   "tasks": [
+    {
+     "t": "Check out repository",
+     "do": "Checks out the code without keeping the token.",
+     "steps": [
+      "Checkout repository"
+     ]
+    },
+    {
+     "t": "Set up Python 3.14",
+     "do": "Composite action setup-iac: reads PYTHON_VERSION (3.14) from scripts/ci/versions.env and installs that Python.",
+     "steps": [
+      "Setup tools"
+     ]
+    },
+    {
+     "t": "Create cfn and dev envs",
+     "do": "cfn-lint and SAM CLI from the hash lock aws/scripts/locks/requirements-cfn.txt; the deploy scripts and their test tools.",
+     "steps": [
+      "CloudFormation checks"
+     ]
+    },
+    {
+     "t": "Run cfn-lint on every template",
+     "do": "cfn-lint (us-east-2) on root-*.yaml and nested/*.yaml, with defaults and then with the values of each parameter file.",
+     "steps": [
+      "CloudFormation checks"
+     ]
+    },
+    {
+     "t": "Run sam validate --lint",
+     "do": "Every template, then the four samconfig.toml environments (dev, dev-app, prod, prod-app), with dummy credentials.",
+     "steps": [
+      "CloudFormation checks"
+     ]
+    },
+    {
+     "t": "Build both roots offline",
+     "do": "cfn_build.py --env dev and --env prod: checks the stack registry against the files and runs sam build of the foundation and app roots.",
+     "steps": [
+      "CloudFormation checks"
+     ]
+    },
+    {
+     "t": "Run the template tests",
+     "do": "pytest tests/test_templates.py in aws/scripts.",
+     "steps": [
+      "CloudFormation checks"
+     ]
+    },
+    {
+     "t": "Check parameter files tag",
+     "do": "Every parameter file must tag repo-name with the repository name (jq).",
+     "steps": [
+      "CloudFormation checks"
+     ]
+    }
+   ]
+  },
+  "scr": {
+   "file": "aws-ci.yml",
+   "job": "scripts",
+   "name": "Deploy scripts and assets",
+   "meta": "ubuntu-latest, 20 min, Python 3.14, no environment, no secrets, no AWS access; runs if the repository variable RUN_CI_ON_GITHUB is not 'false' (a manual deploy run ignores it)",
+   "summary": "Runs bash scripts/ci_local.sh scripts: lint, types and tests of aws/scripts (the deploy, destroy and check scripts), the instance assets and the shell scripts.",
+   "tasks": [
+    {
+     "t": "Check out repository",
+     "do": "Checks out the code without keeping the token.",
+     "steps": [
+      "Checkout repository"
+     ]
+    },
+    {
+     "t": "Set up Python 3.14",
+     "do": "Composite action setup-iac: reads PYTHON_VERSION (3.14) from scripts/ci/versions.env and installs that Python.",
+     "steps": [
+      "Setup tools"
+     ]
+    },
+    {
+     "t": "Create the dev environment",
+     "do": "aws/scripts/requirements-dev.txt (runtime pins plus the test and lint tools).",
+     "steps": [
+      "Scripts checks"
+     ]
+    },
+    {
+     "t": "Lint and format with Ruff",
+     "do": "ruff check . and ruff format --check . in aws/scripts.",
+     "steps": [
+      "Scripts checks"
+     ]
+    },
+    {
+     "t": "Check types with mypy",
+     "do": "mypy strict on aws/scripts.",
+     "steps": [
+      "Scripts checks"
+     ]
+    },
+    {
+     "t": "Run pytest, coverage 85%",
+     "do": "pytest in aws/scripts with the 85 % gate; includes the workflow lock tests.",
+     "steps": [
+      "Scripts checks"
+     ]
+    },
+    {
+     "t": "Check instance assets",
+     "do": "check_instance_assets.py: agent files, units and bootstrap of the instance.",
+     "steps": [
+      "Scripts checks"
+     ]
+    },
+    {
+     "t": "Check shell scripts",
+     "do": "shellcheck --severity=warning on every versioned .sh file (skipped when shellcheck is missing).",
+     "steps": [
+      "Scripts checks"
+     ]
+    }
+   ]
+  },
+  "d_prep": {
+   "file": "deploy.yml",
+   "job": "deploy",
+   "name": "Guards and offline build",
+   "meta": "ubuntu-latest, 60 min, environment: dev|prod, OIDC token, concurrency iac-<env> (shared with destroy-dev.yml, never canceled)",
+   "summary": "First part of the deploy job: refuses a wrong IaC selector, branch or mode, installs the pinned tools and builds both roots before any AWS credential exists.",
+   "tasks": [
+    {
+     "t": "Reject other IAC_TOOL values",
+     "do": "The variable IAC_TOOL must be unset or cloudformation; nothing else is printed.",
+     "steps": [
+      "Reject an unsupported IaC selector"
+     ]
+    },
+    {
+     "t": "Check out repository",
+     "do": "Checks out the code without keeping the token.",
+     "steps": [
+      "Checkout repository"
+     ]
+    },
+    {
+     "t": "Check branch and mode",
+     "do": "dev only from develop, prod only from main; mode deploy, or review-only and evidence in dev only.",
+     "steps": [
+      "Validate the branch and the mode"
+     ]
+    },
+    {
+     "t": "Set up Python 3.14",
+     "do": "Composite action setup-iac: reads PYTHON_VERSION (3.14) from scripts/ci/versions.env and installs that Python.",
+     "steps": [
+      "Setup tools"
+     ]
+    },
+    {
+     "t": "Install runtime pins",
+     "do": "A virtual environment with aws/scripts/locks/requirements-runtime.txt (boto3, PyYAML), --require-hashes.",
+     "steps": [
+      "Install script dependencies"
+     ]
+    },
+    {
+     "t": "Install SAM CLI (hash-locked)",
+     "do": "SAM CLI in its own virtual environment from requirements-sam.txt; only the sam command goes on PATH.",
+     "steps": [
+      "Setup SAM CLI"
+     ]
+    },
+    {
+     "t": "Build both roots offline",
+     "do": "cfn_build.py --env <env>: checks the registry against the files and runs sam build of the foundation and app roots. No AWS call.",
+     "steps": [
+      "Build the roots"
+     ]
+    }
+   ]
+  },
+  "d_front": {
+   "file": "deploy.yml",
+   "job": "deploy",
+   "name": "Front checks and login",
+   "meta": "ubuntu-latest, 60 min, environment: dev|prod, OIDC token, concurrency iac-<env> (shared with destroy-dev.yml, never canceled)",
+   "summary": "Second part: composite action front-checks with deploy checks on. Only names of missing settings are printed, never values.",
+   "tasks": [
+    {
+     "t": "Check branch for environment",
+     "do": "Composite step: develop for dev, main for prod.",
+     "steps": [
+      "Front checks"
+     ]
+    },
+    {
+     "t": "Check environment settings",
+     "do": "AWS_REGION set and equal to us-east-2; secrets ROLE_ARN, AWS_ACCOUNT_ID and SUPPORT_EMAIL set (names only).",
+     "steps": [
+      "Front checks"
+     ]
+    },
+    {
+     "t": "Log in to AWS (OIDC, 1 h)",
+     "do": "configure-aws-credentials assumes the role of the environment for one hour.",
+     "steps": [
+      "Front checks"
+     ]
+    },
+    {
+     "t": "Run read-only front checks",
+     "do": "front_checks.py --deploy: account equals AWS_ACCOUNT_ID, permissions boundary, ISSUED certificate, Cognito values, Session Manager document, free names, artifacts bucket, deploy variables; dev: not 21:50-22:10 Panama time; prod: rehearsal recorded.",
+     "steps": [
+      "Front checks"
+     ]
+    }
+   ]
+  },
+  "d_apply": {
+   "file": "deploy.yml",
+   "job": "deploy",
+   "name": "Change sets and smoke test",
+   "meta": "ubuntu-latest, 60 min, environment: dev|prod, OIDC token, concurrency iac-<env> (shared with destroy-dev.yml, never canceled)",
+   "summary": "Third part: cfn_deploy.py deploys the foundation root, then the app root, through guarded change sets; then the smoke test and, in dev, the rehearsal of the prod stack policies.",
+   "tasks": [
+    {
+     "t": "Refuse night or no rehearsal",
+     "do": "Deploy mode only: dev refuses 21:50-22:10 Panama time; prod refuses unless PROD_NESTED_POLICY_REHEARSAL is passed.",
+     "steps": [
+      "Deploy"
      ],
-     "if": "matrix project is core"
+     "if": "mode is deploy"
+    },
+    {
+     "t": "Build and upload the bundle",
+     "do": "Instance bundle for aarch64 named by the commit, uploaded once with its SHA-256 (an existing different object refuses). Review modes build it only.",
+     "steps": [
+      "Deploy"
+     ]
+    },
+    {
+     "t": "Switch NAT on (dev)",
+     "do": "dev, foundation stack exists: invokes the NAT switch function before the foundation change set.",
+     "steps": [
+      "Deploy"
+     ],
+     "if": "dev and mode deploy"
+    },
+    {
+     "t": "Foundation change set, guard",
+     "do": "Change set with nested stacks, integrity check, guard (no remove, no replacement), then execute. Review modes create, check and delete it.",
+     "steps": [
+      "Deploy"
+     ]
+    },
+    {
+     "t": "Set prod stack policies",
+     "do": "Stack policies of the registry on the foundation root and its nested stacks, each read back.",
+     "steps": [
+      "Deploy"
+     ],
+     "if": "prod and mode deploy"
+    },
+    {
+     "t": "App change set, guard",
+     "do": "Foundation outputs (masked) as parameters; dev: NAT on again; change set, guard, execute. Review modes create, check and delete it.",
+     "steps": [
+      "Deploy"
+     ]
+    },
+    {
+     "t": "Run the smoke test",
+     "do": "smoke_test.py: GET health must answer 200, the two add routes without a token 401, through the load balancer with TLS checked; up to 20 tries.",
+     "steps": [
+      "Smoke test"
+     ],
+     "if": "mode is deploy"
+    },
+    {
+     "t": "Rehearse nested stack policies",
+     "do": "cfn_deploy.py check-nested-policy --env dev: sets the prod policies on the dev nested stacks, reads them back, restores allow-all. The owner records the pass by hand.",
+     "steps": [
+      "Rehearse nested stack policies (cfn_deploy.py check-nested-policy --env dev)"
+     ],
+     "if": "dev and mode deploy"
+    }
+   ]
+  },
+  "x_guard": {
+   "file": "destroy-dev.yml",
+   "job": "destroy",
+   "name": "Guards and front checks",
+   "meta": "ubuntu-latest, 120 min, environment: dev, OIDC token, concurrency iac-dev (shared with deploy.yml, never canceled)",
+   "summary": "First part of the destroy job: refuses a wrong selector, branch, mode or confirmation, then logs in and runs the read-only front checks without the deploy checks.",
+   "tasks": [
+    {
+     "t": "Reject other IAC_TOOL values",
+     "do": "The variable IAC_TOOL must be unset or cloudformation.",
+     "steps": [
+      "Reject an unsupported IaC selector"
+     ]
+    },
+    {
+     "t": "Check out repository",
+     "do": "Checks out the code without keeping the token.",
+     "steps": [
+      "Checkout repository"
+     ]
+    },
+    {
+     "t": "Check branch, mode, confirm",
+     "do": "Only develop; mode plan or destroy; destroy needs the repository name typed in confirm.",
+     "steps": [
+      "Validate the request"
+     ]
+    },
+    {
+     "t": "Set up Python 3.14",
+     "do": "Composite action setup-iac: reads PYTHON_VERSION (3.14) from scripts/ci/versions.env and installs that Python.",
+     "steps": [
+      "Setup tools"
+     ]
+    },
+    {
+     "t": "Install runtime pins",
+     "do": "aws/scripts/locks/requirements-runtime.txt in a virtual environment, --require-hashes.",
+     "steps": [
+      "Install script dependencies"
+     ]
+    },
+    {
+     "t": "Check branch and settings",
+     "do": "Composite front-checks: develop for dev; AWS_REGION is us-east-2; ROLE_ARN and AWS_ACCOUNT_ID set (names only).",
+     "steps": [
+      "Front checks"
+     ]
+    },
+    {
+     "t": "Log in to AWS (OIDC, 1 h)",
+     "do": "configure-aws-credentials assumes the dev role for one hour.",
+     "steps": [
+      "Front checks"
+     ]
+    },
+    {
+     "t": "Run read-only front checks",
+     "do": "front_checks.py without --deploy: account, permissions boundary, Session Manager document, free names; not 21:50-22:10 Panama time.",
+     "steps": [
+      "Front checks"
+     ]
+    }
+   ]
+  },
+  "x_run": {
+   "file": "destroy-dev.yml",
+   "job": "destroy",
+   "name": "Plan or destroy",
+   "meta": "ubuntu-latest, 120 min, environment: dev, OIDC token, concurrency iac-dev (shared with deploy.yml, never canceled)",
+   "summary": "Second part: cfn_destroy.py lists (plan) or deletes (destroy) the app root, then the foundation root; then a read-only check for leftovers.",
+   "tasks": [
+    {
+     "t": "List what would be destroyed",
+     "do": "Mode plan: each root, its nested stacks and resources, the buckets to empty and the live NAT gateways. Nothing changes.",
+     "steps": [
+      "Plan or destroy"
+     ],
+     "if": "mode is plan"
+    },
+    {
+     "t": "Switch NAT off and wait",
+     "do": "Invokes the NAT switch with off and waits until no NAT gateway of the VPC is live.",
+     "steps": [
+      "Plan or destroy"
+     ],
+     "if": "mode is destroy"
+    },
+    {
+     "t": "Empty the app log buckets",
+     "do": "Every version and delete marker of the load balancer and access log buckets of the app root.",
+     "steps": [
+      "Plan or destroy"
+     ],
+     "if": "mode is destroy"
+    },
+    {
+     "t": "Delete the app root",
+     "do": "Deletes the app root stack and waits; DELETE_FAILED lists each failed resource without ids and fails.",
+     "steps": [
+      "Plan or destroy"
+     ],
+     "if": "mode is destroy"
+    },
+    {
+     "t": "Delete the foundation root",
+     "do": "Refused while the app root exists; deletes and waits.",
+     "steps": [
+      "Plan or destroy"
+     ],
+     "if": "mode is destroy"
+    },
+    {
+     "t": "Check nothing is left",
+     "do": "post_destroy_check.py: NAT gateways, Elastic IPs, tagged resources and registry names; 4 retries, 60 s apart.",
+     "steps": [
+      "Verify nothing is left behind"
+     ],
+     "if": "mode is destroy"
     }
    ]
   },
@@ -432,8 +912,8 @@
    "id": "pr-code",
    "group": "Pull requests",
    "title": "PR to develop or main, all green",
-   "desc": "Any pull request to develop or main, whatever files it changes: no workflow has a paths filter on pull requests.",
-   "result": "Three runs, all green: CI (governance, docs and the Python gate, which runs once), the custom rules scan and the security scan. Snyk is skipped while SKIP_SNYK is not 'false'. Merge is manual.",
+   "desc": "Any pull request to develop or main: no workflow has a paths filter.",
+   "result": "Three runs, all green: CI (governance, workflow lint, docs and the AWS gate of aws-ci.yml, each once), the custom rules scan and the security scan. Snyk is skipped while SKIP_SNYK is not 'false'. Nothing is deployed. Merge is manual.",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -451,34 +931,49 @@
      "lane": 0
     },
     {
-     "id": "docs",
-     "stage": "docs",
+     "id": "lint",
+     "stage": "lint",
      "lane": 1
     },
     {
-     "id": "py1",
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
      "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "ci"
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
     },
     {
      "id": "scan",
      "stage": "scan",
-     "lane": 3,
-     "run": "scan",
+     "lane": 6,
      "name": "Custom rules scan",
      "note": "Environment dev for develop, prod for main."
     },
     {
      "id": "drift",
      "stage": "ss_drift",
-     "lane": 4
+     "lane": 7
     },
     {
      "id": "pip",
      "stage": "ss_pip",
-     "lane": 5
+     "lane": 8
     },
     {
      "id": "snyk",
@@ -486,19 +981,19 @@
      "after": [
       "pip"
      ],
-     "lane": 5,
-     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
-     "outcome": "skipped"
+     "lane": 8,
+     "outcome": "skipped",
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice."
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 6
+     "lane": 9
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 7
+     "lane": 10
     }
    ]
   },
@@ -526,22 +1021,37 @@
      "lane": 0
     },
     {
-     "id": "docs",
-     "stage": "docs",
+     "id": "lint",
+     "stage": "lint",
      "lane": 1
     },
     {
-     "id": "py1",
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
      "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "ci"
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
     },
     {
      "id": "scan",
      "stage": "scan",
-     "lane": 3,
-     "run": "scan",
+     "lane": 6,
      "name": "Custom rules scan",
      "note": "Skipped: Dependabot opened the pull request.",
      "outcome": "skipped"
@@ -549,7 +1059,7 @@
     {
      "id": "drift",
      "stage": "ss_drift",
-     "lane": 4,
+     "lane": 7,
      "skip": [
       1,
       2,
@@ -560,7 +1070,7 @@
     {
      "id": "pip",
      "stage": "ss_pip",
-     "lane": 5
+     "lane": 8
     },
     {
      "id": "snyk",
@@ -568,19 +1078,19 @@
      "after": [
       "pip"
      ],
-     "lane": 5,
-     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
-     "outcome": "skipped"
+     "lane": 8,
+     "outcome": "skipped",
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice."
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 6
+     "lane": 9
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 7
+     "lane": 10
     }
    ]
   },
@@ -606,20 +1116,106 @@
      "note": "The branch filter does not match, so nothing starts."
     },
     {
-     "id": "docs",
-     "stage": "docs",
+     "id": "lint",
+     "stage": "lint",
      "lane": 1,
      "outcome": "skipped",
      "note": "The branch filter does not match, so nothing starts."
     },
     {
-     "id": "py1",
-     "stage": "py",
+     "id": "docs",
+     "stage": "docs",
      "lane": 2,
-     "via": "ci.yml",
-     "run": "ci",
      "outcome": "skipped",
      "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    }
+   ]
+  },
+  {
+   "id": "pr-ci-off",
+   "group": "Pull requests",
+   "title": "CI switched off on GitHub",
+   "desc": "The repository variable RUN_CI_ON_GITHUB is 'false' (the owner runs scripts/ci_local.sh locally instead).",
+   "result": "Every CI job is skipped, so CI is not red; the custom rules scan and the security scan still run (not drawn).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "RUN_CI_ON_GITHUB = false",
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "outcome": "skipped",
+     "note": "The job condition is false: RUN_CI_ON_GITHUB is 'false'."
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "outcome": "skipped",
+     "note": "The job condition is false: RUN_CI_ON_GITHUB is 'false'."
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "outcome": "skipped",
+     "note": "The job condition is false: RUN_CI_ON_GITHUB is 'false'."
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The job condition is false: RUN_CI_ON_GITHUB is 'false'."
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The job condition is false: RUN_CI_ON_GITHUB is 'false'."
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The job condition is false: RUN_CI_ON_GITHUB is 'false'."
     }
    ]
   },
@@ -628,7 +1224,7 @@
    "group": "Pull requests",
    "title": "New commit while checks still run",
    "desc": "A new commit is pushed to an open pull request to develop or main while the checks of the previous commit still run.",
-   "result": "The CI and security scan runs of the older commit are canceled (each has one concurrency group per pull request, with cancel-in-progress) and new runs start for the new commit, as in 'PR to develop or main, all green'. The custom rules scan has no concurrency setting, so its older run still finishes.",
+   "result": "The CI run (with its aws-ci.yml call) and the security scan run of the older commit are canceled (one concurrency group per pull request, with cancel-in-progress); new runs start for the new commit. The custom rules scan has no concurrency setting, so its older run still finishes.",
    "trigger": {
     "type": "pr",
     "title": "New commit on an open pull request",
@@ -646,38 +1242,55 @@
      "outcome": "canceled"
     },
     {
-     "id": "docs",
-     "stage": "docs",
+     "id": "lint",
+     "stage": "lint",
      "lane": 1,
      "outcome": "canceled"
     },
     {
-     "id": "py1",
-     "stage": "py",
+     "id": "docs",
+     "stage": "docs",
      "lane": 2,
+     "outcome": "canceled"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
      "via": "ci.yml",
-     "run": "ci",
-     "outcome": "canceled",
-     "note": "Canceled with the CI run that calls it."
+     "outcome": "canceled"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "canceled"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml",
+     "outcome": "canceled"
     },
     {
      "id": "scan",
      "stage": "scan",
-     "lane": 3,
-     "run": "scan",
+     "lane": 6,
      "name": "Custom rules scan",
      "note": "No concurrency setting in custom-rules-scan.yml: the older scan still finishes."
     },
     {
      "id": "drift",
      "stage": "ss_drift",
-     "lane": 4,
+     "lane": 7,
      "outcome": "canceled"
     },
     {
      "id": "pip",
      "stage": "ss_pip",
-     "lane": 5,
+     "lane": 8,
      "outcome": "canceled"
     },
     {
@@ -686,239 +1299,21 @@
      "after": [
       "pip"
      ],
-     "lane": 5,
+     "lane": 8,
      "outcome": "skipped",
      "note": "Never starts: it waits for pip-audit, which is canceled (and SKIP_SNYK is true)."
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 6,
+     "lane": 9,
      "outcome": "canceled"
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 7,
+     "lane": 10,
      "outcome": "canceled"
-    }
-   ]
-  },
-  {
-   "id": "push-code",
-   "group": "Pushes",
-   "title": "Push to develop or main, code changed",
-   "desc": "Includes the push made by merging a pull request.",
-   "result": "AWS CI, the custom rules scan and the security scan run. Governance runs on pull requests only. Nothing is deployed: the deploy workflows are planned, not in the repository yet.",
-   "trigger": {
-    "type": "push",
-    "title": "Push or merge",
-    "ref": "develop or main",
-    "entry": "aws-ci.yml",
-    "inputs": [
-     "changes in core/**, aws/** or aws-ci.yml",
-     "custom-rules-scan.yml starts on its own too",
-     "security-scan.yml starts on its own too"
-    ]
-   },
-   "stages": [
-    {
-     "id": "py",
-     "stage": "py",
-     "lane": 0,
-     "via": "aws-ci.yml",
-     "run": "own"
-    },
-    {
-     "id": "scan",
-     "stage": "scan",
-     "lane": 1,
-     "run": "scan",
-     "name": "Custom rules scan",
-     "note": "Always runs on a push. Environment dev for develop, prod for main."
-    },
-    {
-     "id": "drift",
-     "stage": "ss_drift",
-     "lane": 2
-    },
-    {
-     "id": "pip",
-     "stage": "ss_pip",
-     "lane": 3
-    },
-    {
-     "id": "snyk",
-     "stage": "ss_snyk",
-     "after": [
-      "pip"
-     ],
-     "lane": 3,
-     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
-     "outcome": "skipped"
-    },
-    {
-     "id": "leaks",
-     "stage": "ss_gitleaks",
-     "lane": 4,
-     "note": "Scans the commits of the push."
-    },
-    {
-     "id": "dep",
-     "stage": "ss_dep",
-     "lane": 5
-    }
-   ]
-  },
-  {
-   "id": "push-docs",
-   "group": "Pushes",
-   "title": "Push to develop or main, docs only",
-   "desc": "No filtered path changed.",
-   "result": "AWS CI does not start (grey box); the custom rules scan and the security scan run.",
-   "trigger": {
-    "type": "push",
-    "title": "Push or merge",
-    "ref": "develop or main",
-    "entry": "aws-ci.yml",
-    "inputs": [
-     "only docs or other files changed",
-     "custom-rules-scan.yml starts on its own too",
-     "security-scan.yml starts on its own too"
-    ]
-   },
-   "stages": [
-    {
-     "id": "py",
-     "stage": "py",
-     "lane": 0,
-     "via": "aws-ci.yml",
-     "run": "own",
-     "outcome": "skipped",
-     "note": "The paths filter does not match, so nothing starts."
-    },
-    {
-     "id": "scan",
-     "stage": "scan",
-     "lane": 1,
-     "run": "scan",
-     "name": "Custom rules scan",
-     "note": "No paths filter, so it runs even when only docs changed. Environment dev for develop, prod for main."
-    },
-    {
-     "id": "drift",
-     "stage": "ss_drift",
-     "lane": 2
-    },
-    {
-     "id": "pip",
-     "stage": "ss_pip",
-     "lane": 3
-    },
-    {
-     "id": "snyk",
-     "stage": "ss_snyk",
-     "after": [
-      "pip"
-     ],
-     "lane": 3,
-     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice.",
-     "outcome": "skipped"
-    },
-    {
-     "id": "leaks",
-     "stage": "ss_gitleaks",
-     "lane": 4,
-     "note": "Scans the commits of the push."
-    },
-    {
-     "id": "dep",
-     "stage": "ss_dep",
-     "lane": 5
-    }
-   ]
-  },
-  {
-   "id": "push-feature",
-   "group": "Pushes",
-   "title": "Push to a feature branch",
-   "desc": "Pushes run only on develop and main.",
-   "result": "Nothing runs on the push; checks start with the pull request.",
-   "trigger": {
-    "type": "push",
-    "title": "Push to a feature branch",
-    "ref": "any other branch",
-    "entry": "aws-ci.yml"
-   },
-   "stages": [
-    {
-     "id": "py",
-     "stage": "py",
-     "lane": 0,
-     "via": "aws-ci.yml",
-     "run": "own",
-     "outcome": "skipped",
-     "note": "The branch filter does not match, so nothing starts."
-    }
-   ]
-  },
-  {
-   "id": "call-ci",
-   "group": "Called by another workflow",
-   "title": "CI called as a gate (no caller yet)",
-   "desc": "ci.yml accepts workflow_call so that the planned deploy workflows can use it as a gate; none of them is in the repository yet.",
-   "result": "A caller would get governance, the docs check and the Python gate and could wait for all three. A called run has its own unique concurrency group, so a direct run of ci.yml never cancels it; it still ends when its caller run is canceled.",
-   "trigger": {
-    "type": "call",
-    "title": "Another workflow calls ci.yml",
-    "ref": "ref of the caller",
-    "entry": "ci.yml",
-    "inputs": [
-     "no caller exists yet"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "py1",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "ci"
-    }
-   ]
-  },
-  {
-   "id": "call-aws",
-   "group": "Called by another workflow",
-   "title": "AWS CI called by ci.yml",
-   "desc": "ci.yml calls aws-ci.yml on each of its runs; the path filters do not apply to a call.",
-   "result": "The Python gate runs as a job of the calling CI run.",
-   "trigger": {
-    "type": "call",
-    "title": "ci.yml calls aws-ci.yml",
-    "ref": "pull request merge ref",
-    "entry": "aws-ci.yml",
-    "inputs": [
-     "called from job aws-ci of ci.yml"
-    ]
-   },
-   "stages": [
-    {
-     "id": "py",
-     "stage": "py",
-     "lane": 0,
-     "via": "ci.yml",
-     "run": "own"
     }
    ]
   },
@@ -926,8 +1321,8 @@
    "id": "gov-repo",
    "group": "Governance failures",
    "title": "repo-name tag is wrong",
-   "desc": "A pull request to develop or main breaks this rule. The next governance checks of the job do not run.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "desc": "A literal repo-name value under aws differs from the repository name. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -943,20 +1338,36 @@
      "stage": "gov",
      "lane": 0,
      "outcome": "failed",
-     "failAt": 1,
-     "note": "A literal repo-name differs from the repository name; the log gives file and line."
+     "failAt": 2,
+     "note": "The log names the file and line."
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
     },
     {
      "id": "docs",
      "stage": "docs",
-     "lane": 1
+     "lane": 2
     },
     {
-     "id": "py1",
+     "id": "py",
      "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "ci"
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
     }
    ]
   },
@@ -964,8 +1375,8 @@
    "id": "gov-trace",
    "group": "Governance failures",
    "title": "Shell tracing found",
-   "desc": "A pull request to develop or main breaks this rule. The next governance checks of the job do not run.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "desc": "A workflow or script turns on shell tracing, which would print expanded values. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -981,20 +1392,36 @@
      "stage": "gov",
      "lane": 0,
      "outcome": "failed",
-     "failAt": 2,
-     "note": "A script uses shell tracing. The step sends its error lines into grep -q, so the log does not name the file."
+     "failAt": 3,
+     "note": "The log names the file and line, not the text."
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
     },
     {
      "id": "docs",
      "stage": "docs",
-     "lane": 1
+     "lane": 2
     },
     {
-     "id": "py1",
+     "id": "py",
      "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "ci"
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
     }
    ]
   },
@@ -1002,8 +1429,8 @@
    "id": "gov-ids",
    "group": "Governance failures",
    "title": "Account id, ARN or email found",
-   "desc": "A pull request to develop or main breaks this rule. The next governance checks of the job do not run.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "desc": "A versioned file holds a 12-digit account id, a full ARN or an email address that is not a placeholder. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -1019,20 +1446,36 @@
      "stage": "gov",
      "lane": 0,
      "outcome": "failed",
-     "failAt": 3,
-     "note": "File and line are reported, not the value."
+     "failAt": 4,
+     "note": "Only file and line are printed, never the match."
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
     },
     {
      "id": "docs",
      "stage": "docs",
-     "lane": 1
+     "lane": 2
     },
     {
-     "id": "py1",
+     "id": "py",
      "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "ci"
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
     }
    ]
   },
@@ -1040,8 +1483,8 @@
    "id": "gov-tracked",
    "group": "Governance failures",
    "title": "Local folder is tracked",
-   "desc": "A pull request to develop or main breaks this rule. The next governance checks of the job do not run.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "desc": "specs/, an *-related-docs folder or an ignored file was committed. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -1057,20 +1500,36 @@
      "stage": "gov",
      "lane": 0,
      "outcome": "failed",
-     "failAt": 4,
-     "note": "specs, a related-docs folder or an ignored file is in git."
+     "failAt": 5,
+     "note": "The log lists the tracked paths."
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
     },
     {
      "id": "docs",
      "stage": "docs",
-     "lane": 1
+     "lane": 2
     },
     {
-     "id": "py1",
+     "id": "py",
      "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "ci"
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
     }
    ]
   },
@@ -1078,8 +1537,8 @@
    "id": "gov-pins",
    "group": "Governance failures",
    "title": "Action unpinned or risky trigger",
-   "desc": "A pull request to develop or main breaks this rule. The next governance checks of the job do not run.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "desc": "A remote action is not pinned by a 40-character SHA, or ci.yml or aws-ci.yml gained an environment, a secret, an OIDC permission or a risky trigger. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -1095,366 +1554,51 @@
      "stage": "gov",
      "lane": 0,
      "outcome": "failed",
-     "failAt": 5,
-     "note": "An action is not pinned by SHA, or a CI file uses an environment, a secret, an OIDC token or a risky trigger."
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "py1",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "ci"
-    }
-   ]
-  },
-  {
-   "id": "core-inst",
-   "group": "Python gate failures",
-   "title": "core: install fails",
-   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in core/** or aws/**",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ],
-     "outcome": "failed",
-     "failAt": 1,
-     "note": "A package is missing from the lock or its hash differs."
-    },
-    {
-     "id": "aws",
-     "stage": "py",
-     "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ]
-    }
-   ]
-  },
-  {
-   "id": "core-ruff",
-   "group": "Python gate failures",
-   "title": "core: Ruff fails",
-   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in core/** or aws/**",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ],
-     "outcome": "failed",
-     "failAt": 3,
-     "note": "Lint finding or unformatted file."
-    },
-    {
-     "id": "aws",
-     "stage": "py",
-     "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ]
-    }
-   ]
-  },
-  {
-   "id": "core-mypy",
-   "group": "Python gate failures",
-   "title": "core: mypy fails",
-   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in core/** or aws/**",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ],
-     "outcome": "failed",
-     "failAt": 4,
-     "note": "A type error in strict mode."
-    },
-    {
-     "id": "aws",
-     "stage": "py",
-     "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ]
-    }
-   ]
-  },
-  {
-   "id": "core-layer",
-   "group": "Python gate failures",
-   "title": "core: layer contract broken",
-   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in core/** or aws/**",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ],
-     "outcome": "failed",
-     "failAt": 5,
-     "note": "A module imports against the layers."
-    },
-    {
-     "id": "aws",
-     "stage": "py",
-     "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ]
-    }
-   ]
-  },
-  {
-   "id": "core-test",
-   "group": "Python gate failures",
-   "title": "core: tests or 85 % coverage fail",
-   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in core/** or aws/**",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ],
-     "outcome": "failed",
      "failAt": 6,
-     "note": "A test fails or coverage is under 85 %."
+     "note": "The log names the file and line."
     },
     {
-     "id": "aws",
-     "stage": "py",
-     "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ]
-    }
-   ]
-  },
-  {
-   "id": "core-cov",
-   "group": "Python gate failures",
-   "title": "core: 100 % coverage not reached",
-   "desc": "The core project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so aws continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in core/** or aws/**",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
+     "id": "lint",
+     "stage": "lint",
      "lane": 1
     },
     {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ],
-     "outcome": "failed",
-     "failAt": 7,
-     "note": "Domain or use cases are not fully covered, although the 85 % gate passed."
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
     },
     {
-     "id": "aws",
+     "id": "py",
      "stage": "py",
      "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ]
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
     }
    ]
   },
   {
-   "id": "aws-inst",
-   "group": "Python gate failures",
-   "title": "aws: install fails",
-   "desc": "The aws project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so core continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "id": "lint-fail",
+   "group": "Workflow lint and docs failures",
+   "title": "actionlint finds an error",
+   "desc": "A workflow has a syntax or expression error, or shellcheck reports a warning in a run block. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "changes in core/** or aws/**",
      "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
@@ -1465,310 +1609,50 @@
      "lane": 0
     },
     {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ]
-    },
-    {
-     "id": "aws",
-     "stage": "py",
-     "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ],
-     "outcome": "failed",
-     "failAt": 2,
-     "note": "A package is missing from the lock, its hash differs, or the dev extra conflicts."
-    }
-   ]
-  },
-  {
-   "id": "aws-ruff",
-   "group": "Python gate failures",
-   "title": "aws: Ruff fails",
-   "desc": "The aws project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so core continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in core/** or aws/**",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ]
-    },
-    {
-     "id": "aws",
-     "stage": "py",
-     "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ],
-     "outcome": "failed",
-     "failAt": 3,
-     "note": "Lint finding or unformatted file."
-    }
-   ]
-  },
-  {
-   "id": "aws-mypy",
-   "group": "Python gate failures",
-   "title": "aws: mypy fails",
-   "desc": "The aws project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so core continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in core/** or aws/**",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ]
-    },
-    {
-     "id": "aws",
-     "stage": "py",
-     "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ],
-     "outcome": "failed",
-     "failAt": 4,
-     "note": "A type error in strict mode."
-    }
-   ]
-  },
-  {
-   "id": "aws-layer",
-   "group": "Python gate failures",
-   "title": "aws: layer contract broken",
-   "desc": "The aws project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so core continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in core/** or aws/**",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ]
-    },
-    {
-     "id": "aws",
-     "stage": "py",
-     "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ],
-     "outcome": "failed",
-     "failAt": 5,
-     "note": "For example an adapter imports the worker, or the token libraries are used outside the verifier."
-    }
-   ]
-  },
-  {
-   "id": "aws-test",
-   "group": "Python gate failures",
-   "title": "aws: tests or 85 % coverage fail",
-   "desc": "The aws project fails; the two matrix projects are drawn as two boxes. fail-fast is off, so core continues.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in core/** or aws/**",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1
-    },
-    {
-     "id": "core",
-     "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "core",
-     "name": "Python gate (core)",
-     "skip": [
-      2
-     ]
-    },
-    {
-     "id": "aws",
-     "stage": "py",
-     "lane": 3,
-     "via": "ci.yml",
-     "run": "aws",
-     "name": "Python gate (aws)",
-     "skip": [
-      1,
-      7
-     ],
-     "outcome": "failed",
-     "failAt": 6,
-     "note": "A test of calculator_aws or natswitch fails, or coverage is under 85 %."
-    }
-   ]
-  },
-  {
-   "id": "docs-inst",
-   "group": "Docs failures",
-   "title": "docs: install fails",
-   "desc": "A pin of scripts/requirements-dev.txt cannot be installed. The next steps of the job do not run.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request to develop or main",
-    "ref": "base: develop or main",
-    "entry": "ci.yml",
-    "inputs": [
-     "changes in scripts/requirements-dev.txt",
-     "the custom rules scan and the security scan run too (not drawn)"
-    ]
-   },
-   "stages": [
-    {
-     "id": "gov",
-     "stage": "gov",
-     "lane": 0
-    },
-    {
-     "id": "docs",
-     "stage": "docs",
+     "id": "lint",
+     "stage": "lint",
      "lane": 1,
      "outcome": "failed",
-     "failAt": 1,
-     "note": "pip cannot resolve or download a pinned tool."
+     "failAt": 2,
+     "note": "actionlint prints each finding with file and line."
     },
     {
-     "id": "py1",
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
      "stage": "py",
-     "lane": 2,
-     "via": "ci.yml",
-     "run": "ci"
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
     }
    ]
   },
   {
    "id": "docs-ruff",
-   "group": "Docs failures",
+   "group": "Workflow lint and docs failures",
    "title": "docs: Ruff fails",
-   "desc": "A diagram builder or a test under scripts has a lint finding or is not formatted. The diagram check does not run.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "desc": "A script under scripts/ has a lint finding or is not formatted. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
     "ref": "base: develop or main",
     "entry": "ci.yml",
     "inputs": [
-     "changes under scripts/",
      "the custom rules scan and the security scan run too (not drawn)"
     ]
    },
@@ -1779,28 +1663,44 @@
      "lane": 0
     },
     {
-     "id": "docs",
-     "stage": "docs",
-     "lane": 1,
-     "outcome": "failed",
-     "failAt": 2,
-     "note": "Lint finding or unformatted file under scripts."
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
     },
     {
-     "id": "py1",
-     "stage": "py",
+     "id": "docs",
+     "stage": "docs",
      "lane": 2,
-     "via": "ci.yml",
-     "run": "ci"
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "Lint finding or unformatted file."
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
     }
    ]
   },
   {
    "id": "docs-stale",
-   "group": "Docs failures",
+   "group": "Workflow lint and docs failures",
    "title": "docs: committed diagram is stale",
-   "desc": "A source of a diagram changed (data.json, a draw.io builder, or a workflow YAML, whose line numbers the workflows page shows) and the output under docs/ was not regenerated.",
-   "result": "CI is red. The other boxes still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "desc": "A source of a diagram changed (data.json, a draw.io builder, or a workflow YAML, whose line numbers the workflows page shows) and the output under docs/ was not regenerated. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
    "trigger": {
     "type": "pr",
     "title": "Pull request to develop or main",
@@ -1818,19 +1718,2827 @@
      "lane": 0
     },
     {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
      "id": "docs",
      "stage": "docs",
-     "lane": 1,
+     "lane": 2,
      "outcome": "failed",
-     "failAt": 3,
+     "failAt": 4,
      "note": "A builder --check exits 1; the log names the file to regenerate."
     },
     {
-     "id": "py1",
+     "id": "py",
      "stage": "py",
-     "lane": 2,
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "py-ruff",
+   "group": "AWS gate failures",
+   "title": "Python: Ruff fails",
+   "desc": "core or aws/src has a lint finding or an unformatted file. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
      "via": "ci.yml",
-     "run": "ci"
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "core runs first: a core failure stops the job before aws."
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "py-mypy",
+   "group": "AWS gate failures",
+   "title": "Python: mypy fails",
+   "desc": "A type error in core or aws/src. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 4,
+     "note": "Strict type check."
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "py-layer",
+   "group": "AWS gate failures",
+   "title": "Python: layer contract broken",
+   "desc": "An import crosses a layer of the .importlinter contracts. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 5,
+     "note": "lint-imports names the broken contract."
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "py-test",
+   "group": "AWS gate failures",
+   "title": "Python: tests or 85 % coverage fail",
+   "desc": "A test fails or the coverage of a project is below 85 %. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "The 100 % core gate does not run."
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "py-cov",
+   "group": "AWS gate failures",
+   "title": "Python: 100 % core coverage missed",
+   "desc": "The domain or a use case of core has a line without a test. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 7,
+     "note": "coverage report lists the uncovered files."
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "cfn-lint",
+   "group": "AWS gate failures",
+   "title": "cfn-lint finds an error",
+   "desc": "A template breaks a cfn-lint rule, with defaults or with the values of a parameter file. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "No AWS call is made."
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "cfn-validate",
+   "group": "AWS gate failures",
+   "title": "sam validate fails",
+   "desc": "A template or a samconfig.toml environment does not validate. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 4,
+     "note": "Dummy credentials only."
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "cfn-build",
+   "group": "AWS gate failures",
+   "title": "Offline build fails",
+   "desc": "The stack registry does not match the files, or sam build of a root fails. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 5,
+     "note": "cfn_build.py names the cause, never a value."
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "cfn-tests",
+   "group": "AWS gate failures",
+   "title": "Template tests fail",
+   "desc": "A test of tests/test_templates.py fails. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "pytest prints the failing test."
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "cfn-tag",
+   "group": "AWS gate failures",
+   "title": "Parameter file tag is wrong",
+   "desc": "The repo-name tag of a parameter file is not the repository name. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 7,
+     "note": "The log names the file."
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "scr-test",
+   "group": "AWS gate failures",
+   "title": "Deploy scripts tests fail",
+   "desc": "A test of aws/scripts fails (including the workflow lock tests) or coverage is below 85 %. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 5,
+     "note": "pytest prints the failing test."
+    }
+   ]
+  },
+  {
+   "id": "scr-assets",
+   "group": "AWS gate failures",
+   "title": "Instance assets check fails",
+   "desc": "An agent file, a unit or the bootstrap of the instance is missing or wrong. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "check_instance_assets.py names the file."
+    }
+   ]
+  },
+  {
+   "id": "scr-shell",
+   "group": "AWS gate failures",
+   "title": "shellcheck finds a warning",
+   "desc": "A versioned .sh file has a shellcheck warning or error. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "CI is red. The other jobs still finish because they do not depend on each other. Merging is blocked only if branch protection requires these checks (not visible in the YAML).",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request to develop or main",
+    "ref": "base: develop or main",
+    "entry": "ci.yml",
+    "inputs": [
+     "the custom rules scan and the security scan run too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 7,
+     "note": "Info notes do not fail."
+    }
+   ]
+  },
+  {
+   "id": "push-dev",
+   "group": "Pushes",
+   "title": "Push to develop, deploy on",
+   "desc": "A push or merge to develop while DEPLOY_ON_PUSH is 'true' and RUN_CI_ON_GITHUB is not 'false'. Built, not run yet: nothing is deployed today.",
+   "result": "CI gates the deploy; dev is deployed through guarded change sets, smoke-tested and the prod stack policies are rehearsed. The custom rules scan and the security scan run too (not drawn).",
+   "trigger": {
+    "type": "push",
+    "title": "Push or merge",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": [
+     "DEPLOY_ON_PUSH = true",
+     "mode = deploy",
+     "custom-rules-scan.yml and security-scan.yml start on their own too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "skip": [
+      4
+     ]
+    }
+   ]
+  },
+  {
+   "id": "push-dev-off",
+   "group": "Pushes",
+   "title": "Push to develop, deploy off",
+   "desc": "A push or merge to develop while DEPLOY_ON_PUSH is not 'true' (or RUN_CI_ON_GITHUB is 'false'). This is the state while the deploy workflows are not in use.",
+   "result": "Nothing is checked by CI and nothing is deployed; only the custom rules scan and the security scan run.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or merge",
+    "ref": "develop or main",
+    "entry": "deploy-dev.yml",
+    "inputs": [
+     "DEPLOY_ON_PUSH not 'true'",
+     "custom-rules-scan.yml starts on its own too",
+     "security-scan.yml starts on its own too"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml",
+     "outcome": "skipped",
+     "note": "The ci job of deploy-dev.yml is skipped: DEPLOY_ON_PUSH is not 'true'."
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml",
+     "outcome": "skipped",
+     "note": "The ci job of deploy-dev.yml is skipped: DEPLOY_ON_PUSH is not 'true'."
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml",
+     "outcome": "skipped",
+     "note": "The ci job of deploy-dev.yml is skipped: DEPLOY_ON_PUSH is not 'true'."
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The ci job of deploy-dev.yml is skipped: DEPLOY_ON_PUSH is not 'true'."
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The ci job of deploy-dev.yml is skipped: DEPLOY_ON_PUSH is not 'true'."
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The ci job of deploy-dev.yml is skipped: DEPLOY_ON_PUSH is not 'true'."
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped",
+     "note": "Same condition as the ci job."
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    },
+    {
+     "id": "scan",
+     "stage": "scan",
+     "lane": 6,
+     "name": "Custom rules scan",
+     "note": "Always runs on a push. Environment dev for develop, prod for main."
+    },
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 7
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 8
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "after": [
+      "pip"
+     ],
+     "lane": 8,
+     "outcome": "skipped",
+     "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 9,
+     "note": "Scans the commits of the push."
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 10
+    }
+   ]
+  },
+  {
+   "id": "push-main",
+   "group": "Pushes",
+   "title": "Push to main, deploy on",
+   "desc": "A merge to main while DEPLOY_ON_PUSH is 'true' and RUN_CI_ON_GITHUB is not 'false'. Built, not run yet: nothing is deployed today.",
+   "result": "CI gates the deploy; after the approval of the prod environment (if configured) prod is deployed, stack policies set and smoke-tested. No NAT step and no rehearsal in prod.",
+   "trigger": {
+    "type": "push",
+    "title": "Push or merge",
+    "ref": "main",
+    "entry": "deploy-prod.yml",
+    "inputs": [
+     "DEPLOY_ON_PUSH = true",
+     "PROD_NESTED_POLICY_REHEARSAL = passed",
+     "custom-rules-scan.yml and security-scan.yml start on their own too (not drawn)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-prod.yml",
+     "approval": "Manual approval of the prod GitHub environment (if required reviewers are configured in it)"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-prod.yml",
+     "skip": [
+      2,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "id": "push-feature",
+   "group": "Pushes",
+   "title": "Push to a feature branch",
+   "desc": "A push to any branch other than develop or main.",
+   "result": "No workflow starts: deploy-dev.yml listens to develop, deploy-prod.yml to main, and the scans to develop and main.",
+   "trigger": {
+    "type": "push",
+    "title": "Push",
+    "ref": "any other branch",
+    "entry": "deploy-dev.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml",
+     "outcome": "skipped",
+     "note": "The branch filter does not match, so nothing starts."
+    }
+   ]
+  },
+  {
+   "id": "man-dev",
+   "group": "Manual deploys",
+   "title": "Deploy DEV by hand, mode deploy",
+   "desc": "Run workflow on deploy-dev.yml from develop. A manual run ignores DEPLOY_ON_PUSH and RUN_CI_ON_GITHUB. Built, not run yet: nothing is deployed today.",
+   "result": "Same as a push with deploy on: gate, deploy, smoke test and rehearsal.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": [
+     "mode = deploy"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "skip": [
+      4
+     ]
+    }
+   ]
+  },
+  {
+   "id": "man-review",
+   "group": "Manual deploys",
+   "title": "Deploy DEV, mode review-only",
+   "desc": "Run workflow on deploy-dev.yml from develop with mode review-only, to read the planned changes. Built, not run yet: nothing is deployed today.",
+   "result": "Green with the change summary of each root in the step summary; nothing is executed, no bundle uploaded, no NAT step, no smoke test. Without a foundation stack the app change set cannot be built and the run says so.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": [
+     "mode = review-only"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "skip": [
+      0,
+      2,
+      4,
+      6,
+      7
+     ],
+     "note": "Mode review-only: the bundle is built, not uploaded; both change sets are created, checked and deleted; nothing is executed."
+    }
+   ]
+  },
+  {
+   "id": "man-evidence",
+   "group": "Manual deploys",
+   "title": "Deploy DEV, mode evidence",
+   "desc": "Like review-only, plus one count line per root for the evidence of a review. Dev only. Built, not run yet: nothing is deployed today.",
+   "result": "Green; change sets created, checked and deleted, count lines in the step summary. Nothing is executed.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": [
+     "mode = evidence"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "skip": [
+      0,
+      2,
+      4,
+      6,
+      7
+     ],
+     "note": "Mode evidence: the bundle is built, not uploaded; both change sets are created, checked and deleted; nothing is executed."
+    }
+   ]
+  },
+  {
+   "id": "man-prod",
+   "group": "Manual deploys",
+   "title": "Deploy PROD by hand",
+   "desc": "Run workflow on deploy-prod.yml from main (no inputs; mode is deploy). Built, not run yet: nothing is deployed today.",
+   "result": "After the approval of the prod environment (if configured) prod is deployed, stack policies set and smoke-tested.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy PROD",
+    "ref": "main",
+    "entry": "deploy-prod.yml",
+    "inputs": [
+     "mode = deploy (fixed)"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-prod.yml",
+     "approval": "Manual approval of the prod GitHub environment (if required reviewers are configured in it)"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-prod.yml",
+     "skip": [
+      2,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "id": "man-dev-branch",
+   "group": "Manual deploys",
+   "title": "Deploy DEV from a wrong branch",
+   "desc": "Run workflow on deploy-dev.yml from a branch other than develop. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red: CI runs, then the deploy job stops at the branch check before any AWS login. Nothing changes.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "a feature branch",
+    "entry": "deploy-dev.yml",
+    "inputs": [
+     "mode = deploy"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "dev runs only from develop."
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "man-prod-branch",
+   "group": "Manual deploys",
+   "title": "Deploy PROD from develop",
+   "desc": "Run workflow on deploy-prod.yml from develop. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red: after the approval (if configured) the deploy job stops at the branch check before any AWS login. Nothing changes.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy PROD",
+    "ref": "develop",
+    "entry": "deploy-prod.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-prod.yml",
+     "approval": "Manual approval of the prod GitHub environment (if required reviewers are configured in it)",
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "prod runs only from main."
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-prod.yml",
+     "outcome": "skipped"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-prod.yml",
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "man-prod-reject",
+   "group": "Manual deploys",
+   "title": "PROD approval rejected",
+   "desc": "A reviewer of the prod environment rejects the deployment (only if required reviewers are configured). Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "The deploy job never starts. Nothing changes.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy PROD",
+    "ref": "main",
+    "entry": "deploy-prod.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-prod.yml",
+     "approval": "Manual approval of the prod GitHub environment (if required reviewers are configured in it)",
+     "outcome": "rejected",
+     "note": "Rejected in the approval of the prod environment."
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-prod.yml",
+     "outcome": "skipped"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-prod.yml",
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "dep-ci",
+   "group": "Deploy failures",
+   "title": "CI gate fails",
+   "desc": "A CI job fails (here cfn-lint) in a deploy run. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red: the deploy job needs every CI job, so it is skipped. Nothing changes in AWS.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": [
+     "mode = deploy"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml",
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "Any failing CI job blocks the deploy."
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped",
+     "note": "Skipped: a job it needs failed."
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "dep-iac",
+   "group": "Deploy failures",
+   "title": "IAC_TOOL set to another tool",
+   "desc": "The variable IAC_TOOL holds a value other than cloudformation. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red. Nothing is executed after the failing step; no AWS login happened.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": [
+     "IAC_TOOL = another value"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "failed",
+     "failAt": 0,
+     "note": "First step, before checkout."
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "dep-config",
+   "group": "Deploy failures",
+   "title": "Environment setting missing",
+   "desc": "AWS_REGION, ROLE_ARN, AWS_ACCOUNT_ID or SUPPORT_EMAIL is missing in the GitHub environment, or the region is not us-east-2. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red. Nothing is executed after the failing step; no AWS login happened.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "failed",
+     "failAt": 1,
+     "note": "Only the names of what is missing are printed."
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "dep-front",
+   "group": "Deploy failures",
+   "title": "Front check fails",
+   "desc": "Wrong account, missing boundary, certificate, Cognito value, artifacts bucket or deploy variable, or a name already taken. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red. Nothing is executed after the failing step; the front checks only read.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "Every check runs; the log names each failed check, never a value."
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "dep-night",
+   "group": "Deploy failures",
+   "title": "DEV deploy at night",
+   "desc": "A dev deploy starts between 21:50 and 22:10 Panama time, when the NAT gateway is switched off. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red. Nothing is executed after the failing step; retry after 22:10.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "Night window check of front_checks.py; cfn_deploy.py refuses it too."
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "dep-rehearsal",
+   "group": "Deploy failures",
+   "title": "PROD without rehearsal",
+   "desc": "PROD_NESTED_POLICY_REHEARSAL is not passed in the prod environment. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red. Nothing is executed after the failing step; run the dev rehearsal and record it first.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy PROD",
+    "ref": "main",
+    "entry": "deploy-prod.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-prod.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-prod.yml",
+     "approval": "Manual approval of the prod GitHub environment (if required reviewers are configured in it)"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-prod.yml",
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "Rehearsal check of front_checks.py; cfn_deploy.py refuses it too."
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-prod.yml",
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "dep-guard",
+   "group": "Deploy failures",
+   "title": "Change set refused by the guard",
+   "desc": "The foundation change set removes or replaces a resource that the guard does not allow. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red. The bundle is uploaded and NAT may be on; the stacks are unchanged.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "skip": [
+      4
+     ],
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "The change set is deleted; nothing of this root is executed."
+    }
+   ]
+  },
+  {
+   "id": "dep-smoke",
+   "group": "Deploy failures",
+   "title": "Smoke test fails",
+   "desc": "The API does not answer 200 on health or 401 on the add routes after 20 tries. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red. Both roots are deployed; the rehearsal does not run. There is no automatic rollback after a successful change set.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "skip": [
+      4
+     ],
+     "outcome": "failed",
+     "failAt": 6,
+     "note": "The stacks are already updated."
+    }
+   ]
+  },
+  {
+   "id": "x-plan",
+   "group": "Destroy DEV",
+   "title": "Destroy DEV, mode plan",
+   "desc": "Run workflow on destroy-dev.yml from develop with mode plan (the default). Nothing is deployed today, so the list would be empty.",
+   "result": "Green: the log lists what would be destroyed. Nothing changes.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Destroy DEV",
+    "ref": "develop",
+    "entry": "destroy-dev.yml",
+    "inputs": [
+     "mode = plan"
+    ]
+   },
+   "stages": [
+    {
+     "id": "xguard",
+     "stage": "x_guard",
+     "lane": 0
+    },
+    {
+     "id": "xrun",
+     "stage": "x_run",
+     "lane": 0,
+     "after": [
+      "xguard"
+     ],
+     "skip": [
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    }
+   ]
+  },
+  {
+   "id": "x-destroy",
+   "group": "Destroy DEV",
+   "title": "Destroy DEV, mode destroy",
+   "desc": "Run workflow from develop with mode destroy and the repository name in confirm.",
+   "result": "Green: NAT off, log buckets emptied, app root and foundation root deleted, nothing left behind.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Destroy DEV",
+    "ref": "develop",
+    "entry": "destroy-dev.yml",
+    "inputs": [
+     "mode = destroy",
+     "confirm = repository name"
+    ]
+   },
+   "stages": [
+    {
+     "id": "xguard",
+     "stage": "x_guard",
+     "lane": 0
+    },
+    {
+     "id": "xrun",
+     "stage": "x_run",
+     "lane": 0,
+     "after": [
+      "xguard"
+     ],
+     "skip": [
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "x-confirm",
+   "group": "Destroy DEV",
+   "title": "Destroy with wrong confirmation",
+   "desc": "Mode destroy with confirm empty or not the repository name. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red before any AWS login. Nothing changes.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Destroy DEV",
+    "ref": "develop",
+    "entry": "destroy-dev.yml",
+    "inputs": [
+     "mode = destroy",
+     "confirm = wrong text"
+    ]
+   },
+   "stages": [
+    {
+     "id": "xguard",
+     "stage": "x_guard",
+     "lane": 0,
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "The message names the expected input, not a value."
+    },
+    {
+     "id": "xrun",
+     "stage": "x_run",
+     "lane": 0,
+     "after": [
+      "xguard"
+     ],
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "x-branch",
+   "group": "Destroy DEV",
+   "title": "Destroy from another branch",
+   "desc": "The workflow is run from a branch other than develop. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red before any AWS login. Nothing changes.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Destroy DEV",
+    "ref": "a feature branch",
+    "entry": "destroy-dev.yml",
+    "inputs": [
+     "mode = plan or destroy"
+    ]
+   },
+   "stages": [
+    {
+     "id": "xguard",
+     "stage": "x_guard",
+     "lane": 0,
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "Only develop can destroy dev."
+    },
+    {
+     "id": "xrun",
+     "stage": "x_run",
+     "lane": 0,
+     "after": [
+      "xguard"
+     ],
+     "outcome": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "x-failed",
+   "group": "Destroy DEV",
+   "title": "Stack ends in DELETE_FAILED",
+   "desc": "A resource of the app root cannot be deleted. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red: the log lists each failed resource (nested path, logical id, type, reason) without ids. The foundation stays; a second run continues from there.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Destroy DEV",
+    "ref": "develop",
+    "entry": "destroy-dev.yml",
+    "inputs": [
+     "mode = destroy",
+     "confirm = repository name"
+    ]
+   },
+   "stages": [
+    {
+     "id": "xguard",
+     "stage": "x_guard",
+     "lane": 0
+    },
+    {
+     "id": "xrun",
+     "stage": "x_run",
+     "lane": 0,
+     "after": [
+      "xguard"
+     ],
+     "skip": [
+      0
+     ],
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "DELETE_FAILED in the app root."
+    }
+   ]
+  },
+  {
+   "id": "x-left",
+   "group": "Destroy DEV",
+   "title": "Something left behind",
+   "desc": "After the delete, a tagged resource, a NAT gateway, an Elastic IP or a registry name still exists after the last retry. Deduced from the workflow and the scripts it calls, not observed in a run.",
+   "result": "Red: both roots are gone but the log lists what is left (no ids).",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Destroy DEV",
+    "ref": "develop",
+    "entry": "destroy-dev.yml",
+    "inputs": [
+     "mode = destroy",
+     "confirm = repository name"
+    ]
+   },
+   "stages": [
+    {
+     "id": "xguard",
+     "stage": "x_guard",
+     "lane": 0
+    },
+    {
+     "id": "xrun",
+     "stage": "x_run",
+     "lane": 0,
+     "after": [
+      "xguard"
+     ],
+     "skip": [
+      0
+     ],
+     "outcome": "failed",
+     "failAt": 5,
+     "note": "Exit 1 after 4 retries, 60 s apart."
+    }
+   ]
+  },
+  {
+   "id": "call-ci",
+   "group": "Called by another workflow",
+   "title": "CI called as the deploy gate",
+   "desc": "deploy-dev.yml and deploy-prod.yml call ci.yml before deploy.yml. The called run has its own concurrency group.",
+   "result": "All six jobs must pass before the deploy job starts.",
+   "trigger": {
+    "type": "call",
+    "title": "deploy-dev.yml or deploy-prod.yml calls ci.yml",
+    "ref": "ref of the caller",
+    "entry": "ci.yml",
+    "inputs": [
+     "no inputs"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    }
+   ]
+  },
+  {
+   "id": "call-aws",
+   "group": "Called by another workflow",
+   "title": "AWS CI called by ci.yml",
+   "desc": "aws-ci.yml has no trigger of its own: ci.yml calls it on pull requests and in deploy runs.",
+   "result": "Three parallel jobs: Python, CloudFormation and deploy scripts.",
+   "trigger": {
+    "type": "call",
+    "title": "ci.yml calls aws-ci.yml",
+    "ref": "ref of the caller",
+    "entry": "aws-ci.yml",
+    "inputs": []
+   },
+   "stages": [
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 0
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 1
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 2
+    }
+   ]
+  },
+  {
+   "id": "call-deploy",
+   "group": "Called by another workflow",
+   "title": "deploy.yml called by a deploy workflow",
+   "desc": "deploy.yml has only workflow_call: inputs environment and mode, secrets ROLE_ARN, AWS_ACCOUNT_ID and SUPPORT_EMAIL from the GitHub environment. Built, not run yet: nothing is deployed today.",
+   "result": "One job in three parts; the caller decides the environment and the mode.",
+   "trigger": {
+    "type": "call",
+    "title": "deploy-dev.yml or deploy-prod.yml calls deploy.yml",
+    "ref": "develop or main",
+    "entry": "deploy.yml",
+    "inputs": [
+     "environment = dev",
+     "mode = deploy"
+    ]
+   },
+   "stages": [
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ]
+    },
+    {
+     "id": "apply",
+     "stage": "d_apply",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "skip": [
+      4
+     ]
     }
    ]
   },

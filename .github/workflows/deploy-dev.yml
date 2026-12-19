@@ -1,0 +1,46 @@
+name: Deploy DEV
+
+# Gitflow: every push to develop deploys dev (only when the repository variable DEPLOY_ON_PUSH is 'true'; a manual run always runs the checks and deploys, whatever RUN_CI_ON_GITHUB holds).
+# ci.yml runs only on pull requests and through this workflow, so a push always goes through the `ci` job first.
+on:
+  push:
+    branches:
+      - develop
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "deploy (default), review-only or evidence (change sets only; nothing is executed)"
+        type: choice
+        options:
+          - deploy
+          - review-only
+          - evidence
+        default: deploy
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    # Same condition as `deploy`: a push needs RUN_CI_ON_GITHUB != 'false' and DEPLOY_ON_PUSH == 'true'; a manual run ignores both.
+    if: "github.event_name == 'workflow_dispatch' || (vars.RUN_CI_ON_GITHUB != 'false' && vars.DEPLOY_ON_PUSH == 'true')"
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    # A skipped `ci` skips `deploy` too (no always() here); the condition is repeated so both jobs agree.
+    if: "github.event_name == 'workflow_dispatch' || (vars.RUN_CI_ON_GITHUB != 'false' && vars.DEPLOY_ON_PUSH == 'true')"
+    # The only job of this workflow that may request the OIDC token (the called job uses it).
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: dev
+      mode: ${{ inputs.mode || 'deploy' }}
+    # Explicit secrets (no `secrets: inherit`): the called job sets `environment:`, so GitHub resolves these
+    # names from that environment's secrets; the repository secrets (scan tokens) never reach it.
+    secrets:
+      ROLE_ARN: ${{ secrets.ROLE_ARN }}
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+      SUPPORT_EMAIL: ${{ secrets.SUPPORT_EMAIL }}

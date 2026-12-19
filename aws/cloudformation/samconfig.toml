@@ -1,70 +1,70 @@
-# SAM CLI configuration: one section per <env>-<region>-<stack>, used with
-#   sam deploy --config-env <env>-us-east-2-<stack> --template-file templates/<stack>.yaml ...
-# Only values that are the same on every run live here. The deploy workflow adds, per run and from GitHub
-# variables and secrets (never from files of this repository):
-#   --s3-bucket (ARTIFACTS_BUCKET_NAME) and the stack parameters of aws/cloudformation/parameters/<env>/us-east-2/<stack>.json
-#   as --parameter-overrides, plus the deploy-time values (SupportEmail, ArtifactsBucketName, BundleKey, BundleSha256,
-#   AllowedOrigin, CognitoUserPoolId, CognitoAppClientId, CertificateArn, SessionLogGroupName).
-# Not here by rule (S-05): the support email, account ids, role ARNs, Cognito ids and the bucket name.
-# The template location inside the bucket stays under the repository prefix but outside <env>/, which the instances read.
+# SAM CLI configuration (CloudFormation path). One section per environment and root stack, same keys.
+# `dev` and `prod` build and validate the foundation root (it builds the NAT switch function); `dev-app` and
+# `prod-app` the app root. Parameters, tags and stack names come from parameters/<env>-us-east-2.json and
+# templates/stacks.json, never from here. There is no deploy section: every deployment is a guarded change
+# set created by the deploy script.
+#
+# Artifacts bucket: the shared add-ons bucket. Its name holds the account id, so it is not written here:
+# the deploy script reads it at run time from the SSM name in stacks.json (artifactsBucketParameter) and
+# passes it to `sam package`. A missing parameter or bucket stops the deploy. resolve_s3 is never used.
 version = 0.1
 
-[dev-us-east-2-network.deploy.parameters]
-stack_name = "stk-useast2-oecalc-instance-network-dev"
+[dev.global.parameters]
 region = "us-east-2"
-capabilities = "CAPABILITY_NAMED_IAM"
-tags = "team-owner=nube-segura project-name=over-engineered-calculator app-name=calc-api repo-name=over-engineered-simple-calculator-instance-version env-type=dev"
-resolve_s3 = false
-s3_prefix = "over-engineered-simple-calculator-instance-version/sam/dev/network"
-confirm_changeset = false
-fail_on_empty_changeset = false
 
-[dev-us-east-2-data.deploy.parameters]
-stack_name = "stk-useast2-oecalc-instance-data-dev"
-region = "us-east-2"
-capabilities = "CAPABILITY_NAMED_IAM"
-tags = "team-owner=nube-segura project-name=over-engineered-calculator app-name=calc-api repo-name=over-engineered-simple-calculator-instance-version env-type=dev"
-resolve_s3 = false
-s3_prefix = "over-engineered-simple-calculator-instance-version/sam/dev/data"
-confirm_changeset = false
-fail_on_empty_changeset = false
+[dev.build.parameters]
+template_file = "templates/root-foundation.yaml"
+cached = false
+parallel = false
 
-[dev-us-east-2-app.deploy.parameters]
-stack_name = "stk-useast2-oecalc-instance-app-dev"
-region = "us-east-2"
-capabilities = "CAPABILITY_NAMED_IAM"
-tags = "team-owner=nube-segura project-name=over-engineered-calculator app-name=calc-api repo-name=over-engineered-simple-calculator-instance-version env-type=dev"
-resolve_s3 = false
-s3_prefix = "over-engineered-simple-calculator-instance-version/sam/dev/app"
-confirm_changeset = false
-fail_on_empty_changeset = false
+[dev.validate.parameters]
+template_file = "templates/root-foundation.yaml"
+lint = true
 
-[prod-us-east-2-network.deploy.parameters]
-stack_name = "stk-useast2-oecalc-instance-network-prod"
-region = "us-east-2"
-capabilities = "CAPABILITY_NAMED_IAM"
-tags = "team-owner=nube-segura project-name=over-engineered-calculator app-name=calc-api repo-name=over-engineered-simple-calculator-instance-version env-type=prod"
-resolve_s3 = false
-s3_prefix = "over-engineered-simple-calculator-instance-version/sam/prod/network"
-confirm_changeset = false
-fail_on_empty_changeset = false
+[dev.package.parameters]
+s3_prefix = "over-engineered-simple-calculator-instance-version/sam/dev"
 
-[prod-us-east-2-data.deploy.parameters]
-stack_name = "stk-useast2-oecalc-instance-data-prod"
+[dev-app.global.parameters]
 region = "us-east-2"
-capabilities = "CAPABILITY_NAMED_IAM"
-tags = "team-owner=nube-segura project-name=over-engineered-calculator app-name=calc-api repo-name=over-engineered-simple-calculator-instance-version env-type=prod"
-resolve_s3 = false
-s3_prefix = "over-engineered-simple-calculator-instance-version/sam/prod/data"
-confirm_changeset = false
-fail_on_empty_changeset = false
 
-[prod-us-east-2-app.deploy.parameters]
-stack_name = "stk-useast2-oecalc-instance-app-prod"
+[dev-app.build.parameters]
+template_file = "templates/root-app.yaml"
+cached = false
+parallel = false
+
+[dev-app.validate.parameters]
+template_file = "templates/root-app.yaml"
+lint = true
+
+[dev-app.package.parameters]
+s3_prefix = "over-engineered-simple-calculator-instance-version/sam/dev"
+
+[prod.global.parameters]
 region = "us-east-2"
-capabilities = "CAPABILITY_NAMED_IAM"
-tags = "team-owner=nube-segura project-name=over-engineered-calculator app-name=calc-api repo-name=over-engineered-simple-calculator-instance-version env-type=prod"
-resolve_s3 = false
-s3_prefix = "over-engineered-simple-calculator-instance-version/sam/prod/app"
-confirm_changeset = false
-fail_on_empty_changeset = false
+
+[prod.build.parameters]
+template_file = "templates/root-foundation.yaml"
+cached = false
+parallel = false
+
+[prod.validate.parameters]
+template_file = "templates/root-foundation.yaml"
+lint = true
+
+[prod.package.parameters]
+s3_prefix = "over-engineered-simple-calculator-instance-version/sam/prod"
+
+[prod-app.global.parameters]
+region = "us-east-2"
+
+[prod-app.build.parameters]
+template_file = "templates/root-app.yaml"
+cached = false
+parallel = false
+
+[prod-app.validate.parameters]
+template_file = "templates/root-app.yaml"
+lint = true
+
+[prod-app.package.parameters]
+s3_prefix = "over-engineered-simple-calculator-instance-version/sam/prod"

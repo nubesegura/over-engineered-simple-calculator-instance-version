@@ -1,0 +1,33 @@
+# Test and lint tooling of aws/scripts. The runtime set (boto3, PyYAML and their transitives) comes from
+# requirements.txt; the types-PyYAML stubs, moto (AWS mocks for the script tests; extras ssm, s3, ec2,
+# secretsmanager, kms, ecr, sts, iam, acm) and the tooling transitives are pinned here (pip freeze of a clean
+# environment); regenerate it together with the top-level versions.
+-r requirements.txt
+ast_serialize==0.13.1
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+coverage==7.18.0
+cryptography==51.0.1
+idna==3.22
+iniconfig==2.3.1
+librt==0.17.0
+MarkupSafe==3.0.4
+moto==5.2.7
+mypy-extensions==1.2.0
+mypy==2.4.1
+packaging==26.4
+pathspec==1.1.1
+pluggy==1.7.0
+py-partiql-parser==0.6.3
+pycparser==3.12
+pygments==2.21.0
+pytest-cov==7.1.0
+pytest==9.2.0
+requests==2.34.2
+responses==0.26.3
+ruff==0.17.7
+types-PyYAML==6.0.12.20261206
+typing-extensions==4.16.0
+Werkzeug==3.1.9
+xmltodict==1.1.1

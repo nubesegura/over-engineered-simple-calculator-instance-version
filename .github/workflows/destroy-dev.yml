@@ -1,0 +1,116 @@
+name: Destroy DEV
+
+# Manual teardown of the dev environment of this repository. The safety is inside the workflow:
+#   1. mode "plan" is the default: it only lists what would be destroyed, nothing is touched;
+#   2. mode "destroy" needs the repository name typed in "confirm";
+#   3. it runs only from develop (the dev branch) with the dev GitHub environment and the dev AWS account;
+#   4. there is no destroy workflow for prod.
+# The order of the teardown (app root, then foundation root, leftover check) is in aws/scripts/cfn_destroy.py.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "plan = show what would be destroyed (default); destroy = destroy it"
+        type: choice
+        options:
+          - plan
+          - destroy
+        default: plan
+      confirm:
+        description: "Only for mode destroy: type the name of this repository"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  destroy:
+    name: Destroy dev
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 120
+    permissions:
+      id-token: write # Required for requesting the JWT for AWS OIDC
+      contents: read # Required for actions/checkout
+    # Never run a destroy and a deployment against the same environment at once (same group as deploy.yml).
+    concurrency:
+      group: iac-dev
+      cancel-in-progress: false
+    env:
+      IAC_TOOL: ${{ vars.IAC_TOOL || 'cloudformation' }}
+    steps:
+      # First step, before checkout and before any context is read: nothing is printed except this message.
+      - name: Reject an unsupported IaC selector
+        run: |
+          if [ "$IAC_TOOL" != "cloudformation" ]; then
+            echo "::error::Unsupported value for the IAC_TOOL variable. Unset it to use the default."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate the request
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM: ${{ inputs.confirm }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/develop" ]; then
+            echo "::error::Only the develop branch can destroy the dev environment (got $GITHUB_REF)"
+            exit 1
+          fi
+          if [ "$MODE" != "plan" ] && [ "$MODE" != "destroy" ]; then
+            echo "::error::Mode must be plan or destroy"
+            exit 1
+          fi
+          if [ "$MODE" = "destroy" ] && [ "$CONFIRM" != "$REPO_NAME" ]; then
+            echo "::error::To destroy, type the repository name ($REPO_NAME) in the 'confirm' input"
+            exit 1
+          fi
+          echo "Mode: $MODE"
+
+      - name: Setup tools
+        uses: ./.github/actions/setup-iac
+
+      # Runtime pins only; test and lint tools are not installed here.
+      - name: Install script dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/scripts-venv"
+          "$RUNNER_TEMP/scripts-venv/bin/python" -m pip install --disable-pip-version-check --require-hashes -r aws/scripts/locks/requirements-runtime.txt
+          echo "$RUNNER_TEMP/scripts-venv/bin" >> "$GITHUB_PATH"
+
+      # Branch, configuration (names only), OIDC (one hour), account check and the read-only front checks.
+      - name: Front checks
+        uses: ./.github/actions/front-checks
+        env:
+          COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          COGNITO_APP_CLIENT_ID: ${{ vars.COGNITO_APP_CLIENT_ID }}
+        with:
+          environment: dev
+          role-arn: ${{ secrets.ROLE_ARN }}
+          account-id: ${{ secrets.AWS_ACCOUNT_ID }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-destroy-dev-${{ github.run_id }}
+
+      # Mode plan only lists what would be destroyed; mode destroy deletes the app root, then the foundation root.
+      - name: Plan or destroy
+        env:
+          MODE: ${{ inputs.mode }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          python aws/scripts/cfn_destroy.py --env dev --mode "$MODE"
+          if [ "$MODE" != "destroy" ]; then
+            echo "Nothing was destroyed. To destroy, run this workflow again with mode destroy and the repository name in confirm."
+          fi
+
+      # Read-only. Lists what the destroy left behind (by the repo-name tag). Deletes can lag in the tagging
+      # index, so it is retried. Nothing is copied to the step summary.
+      - name: Verify nothing is left behind
+        if: ${{ inputs.mode == 'destroy' }}
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: python aws/scripts/post_destroy_check.py --env dev --retries 4 --wait 60

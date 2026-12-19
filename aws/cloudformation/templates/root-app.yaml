@@ -1,0 +1,244 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  App root stack of the instance backend: compute, API and edge (security groups, instance role, launch
+  template, Auto Scaling group, load balancer, listener, log buckets, published parameters, alarms and
+  rules) as one nested stack. It consumes the foundation root outputs as typed parameters read by the deploy
+  script (no exports, no cross-stack references) and changes with every application deploy.
+
+# TemplateURL holds local paths on purpose: sam package uploads the children and rewrites them.
+Metadata:
+  cfn-lint:
+    config:
+      ignore_checks:
+        - W3002
+
+Parameters:
+  EnvType:
+    Type: String
+    Description: Environment type; it is the last segment of every name and the env-type tag.
+    AllowedValues: [dev, prod]
+  RegionCode:
+    Type: String
+    Description: Region of the stack without dashes (for example useast2); the region segment of every name.
+    AllowedPattern: "^[a-z]{2}[a-z]+[0-9]$"
+  PermissionsBoundaryName:
+    Type: String
+    Description: Name of the baseline IAM permissions boundary policy attached to every role.
+    AllowedPattern: ^iamp-[a-z0-9]+-baseline-boundary-org$
+  InstanceType:
+    Type: String
+    Description: Burstable Graviton instance type (t4g.micro dev, t4g.small prod); standard credit mode.
+    AllowedValues: [t4g.micro, t4g.small]
+  MinSize:
+    Type: Number
+    Description: Minimum instances (dev 1, prod 2 in two zones). Also the signal count of the creation policy and the instances kept in service by a rolling update.
+    MinValue: 1
+    MaxValue: 3
+  MaxSize:
+    Type: Number
+    Description: Maximum instances (dev 2, prod 4); the only cost guard until a web ACL exists. Must be larger than MinSize.
+    MinValue: 2
+    MaxValue: 4
+  CpuTargetPercent:
+    Type: Number
+    Description: Average CPU target of the target tracking policy, the burst baseline of the instance type (dev 10, prod 20).
+    MinValue: 5
+    MaxValue: 70
+  LogRetentionDays:
+    Type: Number
+    Description: Retention of the three instance log groups in days (14 dev, 90 prod).
+    AllowedValues: [14, 30, 60, 90, 120, 150, 180, 365]
+  AlbLogRetentionDays:
+    Type: Number
+    Description: Retention of the load balancer access logs in days (14 dev, 90 prod).
+    MinValue: 1
+    MaxValue: 365
+  WebAclArn:
+    Type: String
+    Description: Optional regional web ACL to associate with the load balancer. Empty in spec 001 (DEV-02, backlog IB-03).
+    Default: ""
+    AllowedPattern: "^(arn:aws:wafv2:[a-z0-9-]+:[0-9]{12}:regional/webacl/[A-Za-z0-9_-]+/[A-Za-z0-9-]+)?$"
+  ArtifactsBucketName:
+    Type: String
+    Description: SAM artifacts bucket of the accounts baseline (read at run time by the deploy script from SSM /addons/org/sam-artifacts/bucket-name). Holds the application bundle.
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+  BundleKey:
+    Type: String
+    Description: Object key of the application bundle, over-engineered-simple-calculator-instance-version/<env>/<commit>.tar.gz (set by the workflow).
+    AllowedPattern: "^[A-Za-z0-9._/-]{1,512}$"
+  BundleSha256:
+    Type: String
+    Description: SHA-256 of the bundle, lowercase hexadecimal; the instance refuses a different digest.
+    AllowedPattern: "^[0-9a-f]{64}$"
+  AllowedOrigin:
+    Type: String
+    Description: CORS origin of the API ("*" in dev, the web page origin in prod); GitHub environment variable ALLOWED_ORIGIN.
+    AllowedPattern: "^(\\*|https://[A-Za-z0-9.-]+(:[0-9]+)?)$"
+  CognitoUserPoolId:
+    Type: String
+    Description: Cognito user pool id (an identifier, not a secret); GitHub environment variable COGNITO_USER_POOL_ID.
+    AllowedPattern: "^[a-z]{2}-[a-z]+-[0-9]_[A-Za-z0-9]+$"
+  CognitoAppClientId:
+    Type: String
+    Description: Cognito app client id (an identifier, not a secret); GitHub environment variable COGNITO_APP_CLIENT_ID.
+    AllowedPattern: "^[a-z0-9]{20,}$"
+  CertificateArn:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: Name of the SSM parameter that holds the API certificate ARN (/oecalc/<env>/api-certificate-arn, shared-resources); CloudFormation resolves its value.
+  # ---- Values of the foundation root (network and data nested stacks), passed as typed parameters ----
+  VpcId:
+    Type: String
+    Description: VPC of the instance backend (foundation output).
+    AllowedPattern: "^vpc-[0-9a-f]{8,17}$"
+  PublicSubnetAId:
+    Type: String
+    Description: Public subnet in zone a (foundation output).
+    AllowedPattern: "^subnet-[0-9a-f]{8,17}$"
+  PublicSubnetBId:
+    Type: String
+    Description: Public subnet in zone b (foundation output).
+    AllowedPattern: "^subnet-[0-9a-f]{8,17}$"
+  PrivateSubnetAId:
+    Type: String
+    Description: Private subnet in zone a (foundation output).
+    AllowedPattern: "^subnet-[0-9a-f]{8,17}$"
+  PrivateSubnetBId:
+    Type: String
+    Description: Private subnet in zone b (foundation output).
+    AllowedPattern: "^subnet-[0-9a-f]{8,17}$"
+  S3EndpointId:
+    Type: String
+    Description: S3 gateway endpoint (foundation output; aws:SourceVpce of the instance role).
+    AllowedPattern: "^vpce-[0-9a-f]{8,17}$"
+  DynamoDbEndpointId:
+    Type: String
+    Description: DynamoDB gateway endpoint (foundation output; aws:SourceVpce of the instance role).
+    AllowedPattern: "^vpce-[0-9a-f]{8,17}$"
+  NatGatewayId:
+    Type: String
+    Description: NAT gateway of the stack (foundation output; prod only, "none" in dev).
+    AllowedPattern: "^(none|nat-[0-9a-f]{8,17})$"
+  SwitchFunctionName:
+    Type: String
+    Description: NAT switch function (foundation output; dev only, "none" in prod).
+    AllowedPattern: "^(none|[A-Za-z0-9_-]{1,64})$"
+  SwitchDlqName:
+    Type: String
+    Description: NAT switch dead-letter queue name (foundation output; dev only, "none" in prod).
+    AllowedPattern: "^(none|[A-Za-z0-9_-]{1,80})$"
+  KeyArn:
+    Type: String
+    Description: Customer managed key of the data stack (foundation output).
+    AllowedPattern: "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$"
+  HistoryTableName:
+    Type: String
+    Description: History table name (foundation output).
+    AllowedPattern: "^[A-Za-z0-9_.-]{3,255}$"
+  HistoryTableArn:
+    Type: String
+    Description: History table ARN (foundation output).
+    AllowedPattern: "^arn:aws[a-z-]*:dynamodb:[a-z0-9-]+:[0-9]{12}:table/[A-Za-z0-9_.-]+$"
+  EventBusName:
+    Type: String
+    Description: Event bus name (foundation output).
+    AllowedPattern: "^[A-Za-z0-9._/-]{1,256}$"
+  EventBusArn:
+    Type: String
+    Description: Event bus ARN (foundation output).
+    AllowedPattern: "^arn:aws[a-z-]*:events:[a-z0-9-]+:[0-9]{12}:event-bus/[A-Za-z0-9._/-]+$"
+  HistoryQueueUrl:
+    Type: String
+    Description: History queue URL (foundation output).
+    AllowedPattern: "^https://sqs\\.[a-z0-9-]+\\.amazonaws\\.com/[0-9]{12}/[A-Za-z0-9_-]+$"
+  HistoryQueueArn:
+    Type: String
+    Description: History queue ARN (foundation output).
+    AllowedPattern: "^arn:aws[a-z-]*:sqs:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$"
+  HistoryQueueName:
+    Type: String
+    Description: History queue name (foundation output; alarm dimension).
+    AllowedPattern: "^[A-Za-z0-9_-]{1,80}$"
+  HistoryDlqName:
+    Type: String
+    Description: History dead-letter queue name (foundation output; alarm dimension).
+    AllowedPattern: "^[A-Za-z0-9_-]{1,80}$"
+  EventsDlqName:
+    Type: String
+    Description: Events dead-letter queue name (foundation output; alarm dimension).
+    AllowedPattern: "^[A-Za-z0-9_-]{1,80}$"
+  AlertsTopicArn:
+    Type: String
+    Description: Alerts topic ARN (foundation output).
+    AllowedPattern: "^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$"
+
+Conditions:
+  IsProd: !Equals [!Ref EnvType, prod]
+
+Resources:
+  AppStack:
+    Type: AWS::CloudFormation::Stack
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      TemplateURL: nested/app.yaml
+      Parameters:
+        RootStackName: !Ref AWS::StackName
+        EnvType: !Ref EnvType
+        RegionCode: !Ref RegionCode
+        PermissionsBoundaryName: !Ref PermissionsBoundaryName
+        InstanceType: !Ref InstanceType
+        MinSize: !Ref MinSize
+        MaxSize: !Ref MaxSize
+        CpuTargetPercent: !Ref CpuTargetPercent
+        LogRetentionDays: !Ref LogRetentionDays
+        AlbLogRetentionDays: !Ref AlbLogRetentionDays
+        WebAclArn: !Ref WebAclArn
+        ArtifactsBucketName: !Ref ArtifactsBucketName
+        BundleKey: !Ref BundleKey
+        BundleSha256: !Ref BundleSha256
+        AllowedOrigin: !Ref AllowedOrigin
+        CognitoUserPoolId: !Ref CognitoUserPoolId
+        CognitoAppClientId: !Ref CognitoAppClientId
+        CertificateArn: !Ref CertificateArn
+        VpcId: !Ref VpcId
+        PublicSubnetAId: !Ref PublicSubnetAId
+        PublicSubnetBId: !Ref PublicSubnetBId
+        PrivateSubnetAId: !Ref PrivateSubnetAId
+        PrivateSubnetBId: !Ref PrivateSubnetBId
+        S3EndpointId: !Ref S3EndpointId
+        DynamoDbEndpointId: !Ref DynamoDbEndpointId
+        NatGatewayId: !Ref NatGatewayId
+        SwitchFunctionName: !Ref SwitchFunctionName
+        SwitchDlqName: !Ref SwitchDlqName
+        KeyArn: !Ref KeyArn
+        HistoryTableName: !Ref HistoryTableName
+        HistoryTableArn: !Ref HistoryTableArn
+        EventBusName: !Ref EventBusName
+        EventBusArn: !Ref EventBusArn
+        HistoryQueueUrl: !Ref HistoryQueueUrl
+        HistoryQueueArn: !Ref HistoryQueueArn
+        HistoryQueueName: !Ref HistoryQueueName
+        HistoryDlqName: !Ref HistoryDlqName
+        EventsDlqName: !Ref EventsDlqName
+        AlertsTopicArn: !Ref AlertsTopicArn
+
+Outputs:
+  SessionDocumentName:
+    Description: Session Manager document; operators start sessions with aws ssm start-session --document-name.
+    Value: !GetAtt AppStack.Outputs.SessionDocumentName
+  LoadBalancerDnsName:
+    Description: DNS name of the load balancer (also published as a parameter for shared-resources).
+    Value: !GetAtt AppStack.Outputs.LoadBalancerDnsName
+  AutoScalingGroupName:
+    Description: Auto Scaling group name.
+    Value: !GetAtt AppStack.Outputs.AutoScalingGroupName
+  TargetGroupArn:
+    Description: Target group ARN.
+    Value: !GetAtt AppStack.Outputs.TargetGroupArn
+  AlbLogsBucketName:
+    Description: Load balancer access logs bucket (to empty before a stack deletion).
+    Value: !GetAtt AppStack.Outputs.AlbLogsBucketName
+  ServerLogsBucketName:
+    Condition: IsProd
+    Description: Server access logs bucket (prod only; to empty before a stack deletion).
+    Value: !GetAtt AppStack.Outputs.ServerLogsBucketName

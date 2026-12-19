@@ -41,17 +41,12 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
     "CalculationResult": {
         "type": "object",
         "required": ["calculation_id", "operation", "a", "b", "result", "backend"],
-        "properties": {
-            name: _STRING for name in ("calculation_id", "operation", "a", "b", "result", "backend")
-        },
+        "properties": {name: _STRING for name in ("calculation_id", "operation", "a", "b", "result", "backend")},
     },
     "HistoryItem": {
         "type": "object",
         "required": ["calculation_id", "operation", "a", "b", "result", "occurred_at"],
-        "properties": {
-            name: _STRING
-            for name in ("calculation_id", "operation", "a", "b", "result", "occurred_at")
-        },
+        "properties": {name: _STRING for name in ("calculation_id", "operation", "a", "b", "result", "occurred_at")},
     },
     "HistoryPage": {
         "type": "object",
@@ -80,9 +75,7 @@ def build_openapi() -> dict[str, Any]:
 
     document: dict[str, Any] = create_http_app(build_container(Settings())).openapi()
     components = document.setdefault("components", {})
-    components["securitySchemes"] = {
-        BEARER_SCHEME: {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}
-    }
+    components["securitySchemes"] = {BEARER_SCHEME: {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}}
     components["schemas"] = _SCHEMAS
     for path, methods in document["paths"].items():
         for method, operation in methods.items():
@@ -109,9 +102,7 @@ def _describe(path: str, method: str, operation: dict[str, Any], is_health: bool
     if method == "post":
         operation["requestBody"] = {
             "required": True,
-            "content": {
-                "application/json": {"schema": {"$ref": "#/components/schemas/CalculationRequest"}}
-            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CalculationRequest"}}},
         }
     operation["responses"] = responses
 

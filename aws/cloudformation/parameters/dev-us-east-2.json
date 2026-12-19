@@ -1,0 +1,26 @@
+{
+  "Parameters": {
+    "EnvType": "dev",
+    "RegionCode": "useast2",
+    "PermissionsBoundaryName": "iamp-useast2-baseline-boundary-org",
+    "VpcCidr": "10.51.0.0/24",
+    "AmazonLinuxRepositoryBucketName": "al2023-repos-us-east-2-de612dc2",
+    "KmsDeletionWindowDays": "7",
+    "EventArchiveRetentionDays": "14",
+    "InstanceType": "t4g.micro",
+    "MinSize": "1",
+    "MaxSize": "2",
+    "CpuTargetPercent": "10",
+    "LogRetentionDays": "14",
+    "AlbLogRetentionDays": "14",
+    "WebAclArn": "",
+    "CertificateArn": "/oecalc/dev/api-certificate-arn"
+  },
+  "Tags": {
+    "team-owner": "nube-segura",
+    "project-name": "over-engineered-calculator",
+    "app-name": "calc-api",
+    "repo-name": "over-engineered-simple-calculator-instance-version",
+    "env-type": "dev"
+  }
+}
