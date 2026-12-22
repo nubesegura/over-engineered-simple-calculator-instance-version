@@ -1,6 +1,6 @@
 # ADR 0001: Public load balancer edge, token verified in the API process
 
-Status: Proposed (2026-11-12, stage 5 design of spec 001; edge chosen by the owner)
+Status: Accepted (owner approval 2026-11-13). Proposed (2026-11-12, stage 5 design of spec 001; edge chosen by the owner)
 
 ## Context
 

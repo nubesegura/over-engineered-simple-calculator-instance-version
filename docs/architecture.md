@@ -1,7 +1,8 @@
 # Architecture
 
-Status: **built in the repository, not deployed**. No environment (`dev` or `prod`) has been created from these templates, so
-every statement below about behaviour in AWS describes the templates and code and is not proven in a running system.
+Status: `dev` was deployed from these templates and tested end to end on 2026-12-22; `prod` has never been deployed. Statements
+below about behaviour describe the templates and code; what that test did not exercise is in the
+[known limits](technical.md#known-limits).
 
 Instance backend of the calculator: an internet-facing Application Load Balancer in front of an Auto Scaling group of Graviton
 instances, each running the HTTPS API and a history worker. Calculations are published to EventBridge, delivered to an SQS
@@ -46,6 +47,12 @@ backend of the family uses the same names without it in the same accounts ([ADR 
 Resources without a name property carry the name in the `Name` tag. Every taggable resource carries `team-owner`,
 `project-name`, `app-name=calc-api`, `repo-name` and `env-type`.
 
+### Foundation root: own resource (`root-foundation.yaml`)
+
+| Logical ID | Type | Name | Purpose and settings | Dev / prod |
+|---|---|---|---|---|
+| `AlertsEmailSubscription` | `AWS::SNS::Subscription` | - | E-mail subscription of the alerts topic to the `SupportEmail` parameter (`NoEcho`); the recipient must confirm | same |
+
 ### Foundation root: `DataStack` (`nested/data.yaml`)
 
 | Logical ID | Type | Name | Purpose and settings | Dev / prod |
@@ -65,7 +72,6 @@ Resources without a name property carry the name in the `Name` tag. Every taggab
 | `HistoryDlq`, `HistoryDlqPolicy` | `AWS::SQS::Queue`, `QueuePolicy` | `sqs-useast2-oecalc-instance-history-dlq-<env>` | Failed messages, 14 days; TLS only | same |
 | `EventsDlq`, `EventsDlqPolicy` | `AWS::SQS::Queue`, `QueuePolicy` | `sqs-useast2-oecalc-instance-events-dlq-<env>` | Undeliverable events, 14 days; senders: the rules of this stack and the two default-bus rules of the app stack; TLS only | prod adds the backup rule |
 | `AlertsTopic`, `AlertsTopicPolicy` | `AWS::SNS::Topic`, `TopicPolicy` | `sns-useast2-oecalc-instance-alerts-<env>` | Alarms, internal errors, backup failures; encrypted; TLS only | prod adds the backup rule |
-| `AlertsEmailSubscription` | `AWS::SNS::Subscription` | - | In the foundation root: e-mail to the `SupportEmail` parameter (`NoEcho`); the recipient must confirm | same |
 
 ### Foundation root: `NetworkStack` (`nested/network.yaml`)
 
@@ -85,7 +91,7 @@ Resources without a name property carry the name in the `Name` tag. Every taggab
 | `SwitchLogGroup` | `AWS::Logs::LogGroup` | `/aws/lambda/fnc-useast2-oecalc-instance-natswitch-dev` | 14 days, default encryption | dev only |
 | `SwitchDlq`, `SwitchDlqPolicy` | `AWS::SQS::Queue`, `QueuePolicy` | `sqs-useast2-oecalc-instance-natswitch-dlq-dev` | Failed asynchronous invocations, 14 days, TLS only | dev only |
 | `SwitchRole` | `AWS::IAM::Role` | `iamr-useast2-oecalc-instance-natswitch-dev` | Create and delete the tagged NAT gateway, manage the private default route, read stack status; baseline boundary | dev only |
-| `SwitchFunction` | `AWS::Serverless::Function` | `fnc-useast2-oecalc-instance-natswitch-dev` | Python 3.14, arm64, 128 MB, 840 s, outside the VPC; actions `on`, `check`, `off`; also the custom resource handler | dev only |
+| `SwitchFunction` | `AWS::Serverless::Function` | `fnc-useast2-oecalc-instance-natswitch-dev` | Python 3.14, arm64, 256 MB, 840 s, outside the VPC; actions `on`, `check`, `off`; also the custom resource handler | dev only |
 | `SchedulerRole` | `AWS::IAM::Role` | `iamr-useast2-oecalc-instance-natsched-dev` | Invoke the switch, write its DLQ | dev only |
 | `NatSwitchCustomResource` | `Custom::NatSwitch` | - | Create = `on`, delete = `off`, update = nothing | dev only |
 | `NatOnSchedule`, `NatCheckSchedule`, `NatOffSchedule` | `AWS::Scheduler::Schedule` | `evs-useast2-oecalc-instance-nat-on-dev`, `...-nat-check-dev`, `...-nat-off-dev` | 08:00, 08:15, 22:00 `America/Panama`; retry 2; switch DLQ | dev only |
@@ -115,7 +121,7 @@ In both environments the deploy removes every ingress and egress rule of the VPC
 | `AlarmUnhealthyHosts`, `AlarmHealthyBelowMin`, `AlarmTarget5xx`, `AlarmElb5xx` | `AWS::CloudWatch::Alarm` | `alrm-useast2-oecalc-instance-{unhealthy-hosts,healthy-below-min,target-5xx,elb-5xx}-<env>` | Load balancer and target health | same |
 | `AlarmHistoryDlq`, `AlarmEventsDlq`, `AlarmQueueAge` | `AWS::CloudWatch::Alarm` | `...-{history-dlq,events-dlq,queue-age}-<env>` | Queues | same |
 | `AlarmWorkerFailed`, `AlarmWorkerHeartbeat`, `AlarmNotifierFailed`, `AlarmLogsSilent` | `AWS::CloudWatch::Alarm` | `...-{worker-failed,worker-heartbeat,notifier-failed,logs-silent}-<env>` | Worker, notification and log delivery | same |
-| `AlarmTableThrottle`, `AlarmAtMax`, `AlarmCreditsLow` | `AWS::CloudWatch::Alarm` | `...-{table-throttle,at-max,credits-low}-<env>` | Table throttling, group at maximum, CPU credits | same |
+| `AlarmTableThrottle`, `AlarmAtMax`, `AlarmCreditsLow` | `AWS::CloudWatch::Alarm` | `...-{table-throttle,at-max,credits-low}-<env>` | Table throttling, group at maximum, lowest CPU credit balance of the group below 5 for 60 minutes | same |
 | `AlarmNatPortAllocation`, `AlarmNatPacketsDrop` | `AWS::CloudWatch::Alarm` | `...-{nat-port-alloc,nat-packets-drop}-prod` | NAT gateway | prod only |
 | `AlarmNatSwitchErrors`, `AlarmNatSwitchDlq` | `AWS::CloudWatch::Alarm` | `...-{natswitch-errors,natswitch-dlq}-dev` | NAT switch | dev only |
 | `NightMuteRule` | `AWS::CloudWatch::AlarmMuteRule` | `almr-useast2-oecalc-instance-night-dev` | 22:00 for 10 h 20 min `America/Panama`; mutes `logs-silent`, `worker-heartbeat`, `worker-failed`, `notifier-failed`, `target-5xx` | dev only |
@@ -138,25 +144,28 @@ Read by this repository (never created here):
 | Deploy role (GitHub OIDC) | accounts baseline | `ROLE_ARN` of each GitHub environment |
 
 Published for other repositories: `/oecalc/<env>/api-backends/instance/dns-name` and `.../hosted-zone-id`. shared-resources
-builds the weighted alias `alias-api-instance` of the API host name from them (weight variable `API_WEIGHT_INSTANCE`).
+publishes the weighted alias `alias-api-instance` of the API host name from them in its DNS contract (weight variable
+`API_WEIGHT_INSTANCE`). The Route 53 record itself is added, changed and removed in the DNS repository, through its records file
+of this project (pull request, plan, apply).
 
 ## External dependencies
 
-Status as of 2026-12-22, from the project records; nothing here was re-checked against AWS for this document.
+Status as of 2026-12-22, after the first dev deployment.
 
 | Dependency | Status |
 |---|---|
-| shared-resources: backend name `instance` registered | Merged there (its `develop`); not deployed |
+| shared-resources: backend name `instance` registered | Merged and deployed in dev on 2026-12-22; prod pending |
 | shared-resources: certificate parameter | Exists in dev and prod |
-| Accounts baseline and add-ons (deploy role, boundary, artifacts bucket parameter) | Dev preflight passed on 2026-12-19; prod preflight pending |
+| Accounts baseline and add-ons (deploy role, boundary, artifacts bucket parameter) | Proven by the dev deployment of 2026-12-22; prod pending |
 | Add-ons shared load balancer log bucket | Dev: parameter and bucket policy read on 2026-12-22; prod not checked |
-| GitHub environments `dev` and `prod` (secret and variable names) | Present; values proven only by the first run |
-| Webpage: Cognito identifiers of the environment | Needed for the authenticated end-to-end test; not proven |
-| DNS alias for this backend | Pending the first deployment; weight 0 until the owner raises it |
+| GitHub environments `dev` and `prod` (secret and variable names) | Dev values proven by the deployment of 2026-12-22; prod pending |
+| Webpage: Cognito identifiers of the environment | Dev proven by the authenticated end-to-end test of 2026-12-22; prod pending |
+| DNS alias for this backend | Dev record created and given the traffic on 2026-12-22 (DNS repository); prod pending |
 
 ## Cost drivers (`us-east-2`, on-demand)
 
-Estimates made at design time; no real cost exists yet because nothing is deployed.
+Dev estimate (2026-12-22 price list): 1.93 USD/day, 58.67 USD/month; prod about 98 USD/month. These are estimates: the measured
+cost is pending. The quantities below are design assumptions.
 
 | Driver | Dev | Prod |
 |---|---|---|

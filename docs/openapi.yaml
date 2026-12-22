@@ -1,0 +1,543 @@
+openapi: "3.1.0"
+info:
+  title: "Calculator API"
+  version: "0.1.0"
+paths:
+  /api/instance/v1/add:
+    post:
+      summary: Endpoint
+      operationId: endpoint_api_instance_v1_add_post
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CalculationResult"
+        "400":
+          description: "Invalid input."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "401":
+          description: "Missing or invalid token."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "500":
+          description: "Internal error."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CalculationRequest"
+    options:
+      summary: Preflight
+      operationId: preflight_api_instance_v1_add_options
+      responses:
+        "200":
+          description: "CORS preflight answer."
+  /api/instance/v1/sub:
+    post:
+      summary: Endpoint
+      operationId: endpoint_api_instance_v1_sub_post
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CalculationResult"
+        "400":
+          description: "Invalid input."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "401":
+          description: "Missing or invalid token."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "500":
+          description: "Internal error."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CalculationRequest"
+    options:
+      summary: Preflight
+      operationId: preflight_api_instance_v1_sub_options
+      responses:
+        "200":
+          description: "CORS preflight answer."
+  /api/instance/v1/mul:
+    post:
+      summary: Endpoint
+      operationId: endpoint_api_instance_v1_mul_post
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CalculationResult"
+        "400":
+          description: "Invalid input."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "401":
+          description: "Missing or invalid token."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "500":
+          description: "Internal error."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CalculationRequest"
+    options:
+      summary: Preflight
+      operationId: preflight_api_instance_v1_mul_options
+      responses:
+        "200":
+          description: "CORS preflight answer."
+  /api/instance/v1/div:
+    post:
+      summary: Endpoint
+      operationId: endpoint_api_instance_v1_div_post
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CalculationResult"
+        "400":
+          description: "Invalid input."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "401":
+          description: "Missing or invalid token."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "500":
+          description: "Internal error."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CalculationRequest"
+    options:
+      summary: Preflight
+      operationId: preflight_api_instance_v1_div_options
+      responses:
+        "200":
+          description: "CORS preflight answer."
+  /api/instance/v1/history:
+    get:
+      summary: History
+      operationId: history_api_instance_v1_history_get
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HistoryPage"
+        "400":
+          description: "Invalid input."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "401":
+          description: "Missing or invalid token."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "500":
+          description: "Internal error."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+      security:
+        - bearerAuth: []
+    options:
+      summary: Preflight
+      operationId: preflight_api_instance_v1_history_options
+      responses:
+        "200":
+          description: "CORS preflight answer."
+  /api/v1/add:
+    post:
+      summary: Endpoint
+      operationId: endpoint_api_v1_add_post
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CalculationResult"
+        "400":
+          description: "Invalid input."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "401":
+          description: "Missing or invalid token."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "500":
+          description: "Internal error."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CalculationRequest"
+    options:
+      summary: Preflight
+      operationId: preflight_api_v1_add_options
+      responses:
+        "200":
+          description: "CORS preflight answer."
+  /api/v1/sub:
+    post:
+      summary: Endpoint
+      operationId: endpoint_api_v1_sub_post
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CalculationResult"
+        "400":
+          description: "Invalid input."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "401":
+          description: "Missing or invalid token."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "500":
+          description: "Internal error."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CalculationRequest"
+    options:
+      summary: Preflight
+      operationId: preflight_api_v1_sub_options
+      responses:
+        "200":
+          description: "CORS preflight answer."
+  /api/v1/mul:
+    post:
+      summary: Endpoint
+      operationId: endpoint_api_v1_mul_post
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CalculationResult"
+        "400":
+          description: "Invalid input."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "401":
+          description: "Missing or invalid token."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "500":
+          description: "Internal error."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CalculationRequest"
+    options:
+      summary: Preflight
+      operationId: preflight_api_v1_mul_options
+      responses:
+        "200":
+          description: "CORS preflight answer."
+  /api/v1/div:
+    post:
+      summary: Endpoint
+      operationId: endpoint_api_v1_div_post
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CalculationResult"
+        "400":
+          description: "Invalid input."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "401":
+          description: "Missing or invalid token."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "500":
+          description: "Internal error."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CalculationRequest"
+    options:
+      summary: Preflight
+      operationId: preflight_api_v1_div_options
+      responses:
+        "200":
+          description: "CORS preflight answer."
+  /api/v1/history:
+    get:
+      summary: History
+      operationId: history_api_v1_history_get
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HistoryPage"
+        "400":
+          description: "Invalid input."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "401":
+          description: "Missing or invalid token."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+        "500":
+          description: "Internal error."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorBody"
+      security:
+        - bearerAuth: []
+    options:
+      summary: Preflight
+      operationId: preflight_api_v1_history_options
+      responses:
+        "200":
+          description: "CORS preflight answer."
+  /api/instance/v1/health:
+    get:
+      summary: Health
+      description: "No token and no call to the table or the bus: only the worker sign of life."
+      operationId: health_api_instance_v1_health_get
+      responses:
+        "200":
+          description: Success.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HealthStatus"
+        "503":
+          description: "The history worker shows no sign of life."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HealthStatus"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ErrorBody:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+            - request_id
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            request_id:
+              type: string
+    CalculationRequest:
+      type: object
+      required:
+        - a
+        - b
+      properties:
+        a:
+          type: string
+        b:
+          type: string
+    CalculationResult:
+      type: object
+      required:
+        - calculation_id
+        - operation
+        - a
+        - b
+        - result
+        - backend
+      properties:
+        calculation_id:
+          type: string
+        operation:
+          type: string
+        a:
+          type: string
+        b:
+          type: string
+        result:
+          type: string
+        backend:
+          type: string
+    HistoryItem:
+      type: object
+      required:
+        - calculation_id
+        - operation
+        - a
+        - b
+        - result
+        - occurred_at
+      properties:
+        calculation_id:
+          type: string
+        operation:
+          type: string
+        a:
+          type: string
+        b:
+          type: string
+        result:
+          type: string
+        occurred_at:
+          type: string
+    HistoryPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/HistoryItem"
+        next_cursor:
+          type: string
+          nullable: true
+    HealthStatus:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - unavailable

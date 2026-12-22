@@ -2,9 +2,13 @@
 
 The instance version of the calculator is a backend that implements the shared API contract. The web page calls the API host
 name of its environment with the Cognito ID token; which backend answers is decided by the Route 53 weights kept in the
-shared-resources repository. This backend has **not been deployed**, so it serves no traffic. Its history starts empty.
+shared-resources repository and published by the DNS repository. `dev` was deployed from these templates and tested end to end on
+2026-12-22; `prod` has never been deployed. The backend serves web traffic only while the DNS records give it weight. Its history
+starts empty.
 
 ## API
+
+Machine-readable description: [openapi.yaml](openapi.yaml).
 
 Base paths: `/api/v1` (neutral, shared by every backend) and `/api/instance/v1` (own prefix). Both behave the same, except that
 the health check exists only on the own prefix. Requests and responses are JSON.
@@ -17,7 +21,8 @@ the health check exists only on the own prefix. Requests and responses are JSON.
 | `OPTIONS` on each operation and on history | CORS preflight, no token |
 
 Operands are computed with `Decimal`: absolute value at most `1e15`, at most 15 decimal places. A request body larger than
-16 KiB is refused. Every response carries `Access-Control-Allow-Origin` (any origin in dev, the web page origin in prod).
+16 KiB is refused. Every response of the API carries `Access-Control-Allow-Origin` with the value of `ALLOWED_ORIGIN` (dev and
+prod: the web page origin; `*` is accepted outside prod).
 
 ## Access
 
@@ -52,6 +57,9 @@ Errors produced by the load balancer itself (for example when no instance is hea
 
 The history is therefore eventually consistent: a new calculation may not appear in the very next `GET /history`.
 
+The history is shared: no user identifier is stored and every signed-in user can read all calculations, as in the reference
+backend.
+
 ## Notifications
 
 E-mail through the alerts topic (the address must confirm the subscription): alarms, internal errors, unsuccessful instance
@@ -63,4 +71,5 @@ launch or termination, rollback of the app stack, and failed backup jobs (prod).
 In dev the outbound path is removed from 22:00 to 08:00 (America/Panama). At night, calculations answer `500`, internal errors
 are not mailed, logs wait on the instance disk, and Session Manager and deployments are unavailable. The health check is local,
 and history reads use a gateway endpoint; they are expected to work while the API process holds the Cognito keys in memory (a
-process without them cannot fetch them at night and answers `401`). Not proven in a running environment.
+process without them cannot fetch them at night and answers `401`). No night window had been observed when `dev` was tested on
+2026-12-22.

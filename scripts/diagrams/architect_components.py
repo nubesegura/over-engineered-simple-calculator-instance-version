@@ -76,7 +76,7 @@ d.box(
     20,
     3060,
     60,
-    f"Over-engineered calculator, instance backend - AWS components ({ENV} = dev or prod) - built, not deployed yet",
+    f"Over-engineered calculator, instance backend - AWS components ({ENV} = dev or prod) - dev deployed and tested 2026-12-22, prod never deployed",
     fill=NAVY,
     stroke=NAVY,
     fcolor="#ffffff",
@@ -296,7 +296,7 @@ d.icon(
 )
 d.icon(
     "deploy",
-    1420,
+    1330,
     270,
     "identity_and_access_management",
     "sec",
@@ -304,11 +304,20 @@ d.icon(
 )
 d.icon(
     "artname",
-    1930,
+    1700,
     270,
     "systems_manager",
     "mgmt",
-    "Add-ons: SSM parameter with<br>the artifacts bucket name",
+    "Add-ons: SSM names of<br>both shared buckets",
+)
+d.icon(
+    "logs",
+    2090,
+    270,
+    "s3",
+    "storage",
+    "Shared ALB log bucket<br>(add-ons repository)",
+    lab="above",
 )
 d.icon("ami", 2440, 270, "systems_manager", "mgmt", "AWS public SSM parameter<br>AL2023 arm64 AMI")
 
@@ -402,7 +411,7 @@ d.icon(
 
 # ---- cross-cutting band -----------------------------------------------------------------------------
 BY = 1930
-xs = [530, 820, 1110, 1400, 1690, 1980, 2270, 2560]
+xs = [530, 820, 1110, 1400, 1690, 1980, 2270]
 d.icon(
     "cfn",
     xs[0],
@@ -440,7 +449,6 @@ d.icon(
     "mgmt",
     "SSM backend parameters<br>dns-name, hosted-zone-id",
 )
-d.icon("logb", xs[7], BY, "s3", "storage", "ALB logs bucket; prod:<br>s3logs bucket (S3-14)")
 
 # ---- arrows ---------------------------------------------------------------------------------------
 d.edge("users", "r53", (0, 0.5), (0, 0.5), [(70, UY), (70, 270)], num=1, dashed=True, lp=0.6)
@@ -494,6 +502,16 @@ d.edge(
     lp=-0.3,
 )
 
+d.edge(
+    "alb",
+    "logs",
+    (1, 0.5),
+    (0.5, 1),
+    [(800, ALBY), (800, 410), (2090, 410)],
+    num=23,
+    lp=0.3,
+)
+
 # ---- legend and notes ------------------------------------------------------------------------------
 LY = 2170
 d.box("legend", 40, LY, 3060, 580, "Legend and notes", fill="#f8fafc", stroke=NAVY, fs=16)
@@ -502,7 +520,8 @@ left = (
     "[1] The browser resolves api.&lt;web domain&gt;; the shared-resources weighted alias points at this ALB (dotted: DNS).<br>"
     "[2] HTTPS 443 with the Cognito ID token.<br>"
     "[3] Users sign in through the web page and receive the ID token (dotted: identity).<br>"
-    "[4] ALB forwards to the target group, HTTPS 8443; health GET /api/instance/v1/health every 10 s.<br><br>"
+    "[4] ALB forwards to the target group, HTTPS 8443; health GET /api/instance/v1/health every 10 s.<br>"
+    "[23] The ALB writes its access logs to the shared add-ons bucket, outside this repository (prefix &lt;repository&gt;/&lt;env&gt;).<br><br>"
     "<b>Outbound from the private subnets (no public IPv4 on instances)</b><br>"
     "[5] [6] Bootstrap downloads the bundle (SHA-256 checked) and OS packages through the S3 gateway endpoint.<br>"
     "[7] [8] The worker writes and the API reads the history table through the DynamoDB gateway endpoint.<br>"
@@ -528,13 +547,14 @@ right = (
     "Security groups: ALB in 443 from anywhere, out 8443 to instances; instances in 8443 from the ALB only, out 443.<br>"
     "Dev night 22:00-08:00: calculations return 500, logs wait on disk, no Session Manager or deployments; the<br>"
     "path-dependent alarms are muted until 08:20. Prod NAT gateway and route are stack resources, always on.<br>"
-    "Logs 14 days (dev) / 90 days (prod); ALB access logs 14 / 90 days, prod server access logs of that bucket 90 days.<br>"
-    "CMK on table, queues, topic, backups and the prod app, worker, system, session and flow log groups.<br>"
+    "Logs 14 days (dev) / 90 days (prod); ALB access logs go to the shared add-ons bucket (retention set there, 90 days on 2026-12-22).<br>"
+    "CMK on table, history and events queues, topic, backups and the prod log groups (NAT switch DLQ: SSE-SQS).<br>"
+    "The deploy script leaves the VPC default security group without rules.<br>"
     "Prod stack policy on the foundation root and DataStack: no replace or delete of the table, key or backup vault.<br>"
     "An app root rollback is mailed. Instances use outbound HTTPS through the NAT gateway.<br>"
     "Solid arrow: request or data path. Dotted arrow: asynchronous, DNS, identity or control.<br>"
     "Dashed group: owned by another repository, or dev only. 'prod only' marks resources that exist only in prod.<br>"
-    "Built in the repository, not deployed yet: nothing here has been proven in AWS."
+    "Dev was deployed from these templates and tested end to end on 2026-12-22; prod has never been deployed."
 )
 d.text("legL", 70, LY + 50, 1480, 520, left, fs=15)
 d.text("legR", 1590, LY + 50, 1490, 520, right, fs=15)

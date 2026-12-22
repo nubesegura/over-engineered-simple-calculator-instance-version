@@ -189,7 +189,7 @@ class _Api:
             await self._internal_error(request, error)
             response = self._error(request, 500, "INTERNAL_ERROR", INTERNAL_ERROR_MESSAGE)
         response.headers["Access-Control-Allow-Origin"] = self._deps.allowed_origin
-        logger.info("Response sent", extra={**_ids(request), "status": response.status_code})
+        _log_sent(request, response.status_code)
         return response
 
     async def http_exception(self, request: Request, exc: StarletteHTTPException) -> Response:
@@ -246,6 +246,18 @@ def _log_received(request: Request, body: str | None) -> None:
     if request.url.query:
         fields["query"] = _printable(request.url.query)
     logger.info("Request received", extra=fields)
+
+
+def _log_sent(request: Request, status: int) -> None:
+    # The routed path, not `request.url`: that one is rebuilt with the client's Host header.
+    # The formatter redacts and then shortens it; the slice only bounds the redaction work.
+    fields = {
+        **_ids(request),
+        "method": request.method,
+        "path": request.scope["path"][:MAX_LOGGED_CHARS],
+        "status": status,
+    }
+    logger.info("Response sent", extra=fields)
 
 
 def _printable(text: str) -> str:

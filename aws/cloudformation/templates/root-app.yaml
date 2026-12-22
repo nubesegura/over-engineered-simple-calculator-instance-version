@@ -67,7 +67,7 @@ Parameters:
     AllowedPattern: "^[0-9a-f]{64}$"
   AllowedOrigin:
     Type: String
-    Description: CORS origin of the API ("*" in dev, the web page origin in prod); GitHub environment variable ALLOWED_ORIGIN.
+    Description: CORS origin of the API, the value of the GitHub environment variable ALLOWED_ORIGIN, the web page origin in dev and prod ("*" is accepted outside prod).
     AllowedPattern: "^(\\*|https://[A-Za-z0-9.-]+(:[0-9]+)?)$"
   CognitoUserPoolId:
     Type: String

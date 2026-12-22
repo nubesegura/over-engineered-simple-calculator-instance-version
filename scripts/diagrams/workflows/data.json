@@ -1,8 +1,8 @@
 {
  "title": "Instance version: GitHub Actions pipelines",
- "subtitle": "Eight workflows: the CI gate (ci.yml with aws-ci.yml), the deploy workflows for dev and prod with the reusable deploy.yml, the dev destroy, the custom rules scan and the security scan. The deploy and destroy workflows are built but have not run: nothing is deployed.",
- "asOf": "2026-12-19",
- "source": ".github/workflows/*.yml, .github/actions/*/action.yml, scripts/ci_local.sh and aws/scripts (working tree of feature/004-cloudformation-deploy-pipeline, not committed)",
+ "subtitle": "Eight workflows: the CI gate (ci.yml with aws-ci.yml), the deploy workflows for dev and prod with the reusable deploy.yml, the dev destroy, the custom rules scan and the security scan. Dev was deployed from these templates and tested end to end on 2026-12-22; prod has never been deployed. The destroy mode of Destroy DEV was not exercised as of that date.",
+ "asOf": "2026-12-22",
+ "source": ".github/workflows/*.yml, .github/actions/*/action.yml, scripts/ci_local.sh and aws/scripts (develop)",
  "files": {
   "ci.yml": {
    "role": "Top-level quality gate: governance, workflow lint and the docs check, and it calls aws-ci.yml. Runs on pull requests and as the gate of the deploy workflows, so each gate runs once per event. Every job only sets up its tools and calls bash scripts/ci_local.sh <job>. The jobs are skipped when the repository variable RUN_CI_ON_GITHUB is 'false', except in a manual deploy run. A newer commit on the same pull request cancels the older run; a called run has its own group.",
@@ -18,7 +18,7 @@
    ]
   },
   "deploy.yml": {
-   "role": "Reusable deploy of one whole environment: guards, offline build, front checks with the OIDC login, cfn_deploy.py (bundle, foundation and app change sets with the guard, NAT steps), smoke test and the dev rehearsal of the prod stack policies. Modes deploy, review-only and evidence (dev only); the review modes execute nothing. Built, not run yet: nothing is deployed.",
+   "role": "Reusable deploy of one whole environment: guards, offline build, front checks with the OIDC login, cfn_deploy.py (bundle, foundation and app change sets with the guard, NAT steps), smoke test and the dev rehearsal of the prod stack policies. Modes deploy, review-only and evidence (dev only); the review modes execute nothing. Dev was deployed from these templates and tested end to end on 2026-12-22; prod has never been deployed.",
    "triggers": [
     "workflow_call from deploy-dev.yml (dev) and deploy-prod.yml (prod)"
    ]
@@ -522,7 +522,7 @@
     },
     {
      "t": "Set prod stack policies",
-     "do": "Stack policies of the registry on the foundation root and its nested stacks, each read back.",
+     "do": "Stack policies of the registry on the foundation root and DataStack, each read back.",
      "steps": [
       "Deploy"
      ],
@@ -545,7 +545,7 @@
     },
     {
      "t": "Rehearse nested stack policies",
-     "do": "cfn_deploy.py check-nested-policy --env dev: sets the prod policies on the dev nested stacks, reads them back, restores allow-all. The owner records the pass by hand.",
+     "do": "cfn_deploy.py check-nested-policy --env dev: sets the prod policy on the dev DataStack, reads it back, restores allow-all. The owner records the pass by hand. The one run of 2026-12-22 was refused; the fixed policy had not run that day.",
      "steps": [
       "Rehearse nested stack policies (cfn_deploy.py check-nested-policy --env dev)"
      ],
@@ -627,7 +627,7 @@
    "tasks": [
     {
      "t": "List what would be destroyed",
-     "do": "Mode plan: each root, its nested stacks and resources, the buckets to empty and the live NAT gateways. Nothing changes.",
+     "do": "Mode plan: each root, its nested stacks and resources, and the live NAT gateways. Nothing changes.",
      "steps": [
       "Plan or destroy"
      ],
@@ -636,14 +636,6 @@
     {
      "t": "Switch NAT off and wait",
      "do": "Invokes the NAT switch with off and waits until no NAT gateway of the VPC is live.",
-     "steps": [
-      "Plan or destroy"
-     ],
-     "if": "mode is destroy"
-    },
-    {
-     "t": "Empty the app log buckets",
-     "do": "Every version and delete marker of the load balancer and access log buckets of the app root.",
      "steps": [
       "Plan or destroy"
      ],
@@ -2456,7 +2448,7 @@
    "id": "push-dev",
    "group": "Pushes",
    "title": "Push to develop, deploy on",
-   "desc": "A push or merge to develop while DEPLOY_ON_PUSH is 'true' and RUN_CI_ON_GITHUB is not 'false'. Built, not run yet: nothing is deployed today.",
+   "desc": "A push or merge to develop while DEPLOY_ON_PUSH is 'true' and RUN_CI_ON_GITHUB is not 'false'. Dev was deployed from these templates and tested end to end on 2026-12-22; prod has never been deployed.",
    "result": "CI gates the deploy; dev is deployed through guarded change sets, smoke-tested and the prod stack policies are rehearsed. The custom rules scan and the security scan run too (not drawn).",
    "trigger": {
     "type": "push",
@@ -2689,7 +2681,7 @@
    "id": "push-main",
    "group": "Pushes",
    "title": "Push to main, deploy on",
-   "desc": "A merge to main while DEPLOY_ON_PUSH is 'true' and RUN_CI_ON_GITHUB is not 'false'. Built, not run yet: nothing is deployed today.",
+   "desc": "A merge to main while DEPLOY_ON_PUSH is 'true' and RUN_CI_ON_GITHUB is not 'false'. Prod has never been deployed.",
    "result": "CI gates the deploy; after the approval of the prod environment (if configured) prod is deployed, stack policies set and smoke-tested. No NAT step and no rehearsal in prod.",
    "trigger": {
     "type": "push",
@@ -2846,7 +2838,7 @@
    "id": "man-dev",
    "group": "Manual deploys",
    "title": "Deploy DEV by hand, mode deploy",
-   "desc": "Run workflow on deploy-dev.yml from develop. A manual run ignores DEPLOY_ON_PUSH and RUN_CI_ON_GITHUB. Built, not run yet: nothing is deployed today.",
+   "desc": "Run workflow on deploy-dev.yml from develop. A manual run ignores DEPLOY_ON_PUSH and RUN_CI_ON_GITHUB. Dev was deployed from these templates and tested end to end on 2026-12-22; prod has never been deployed.",
    "result": "Same as a push with deploy on: gate, deploy, smoke test and rehearsal.",
    "trigger": {
     "type": "manual",
@@ -2935,7 +2927,7 @@
    "id": "man-review",
    "group": "Manual deploys",
    "title": "Deploy DEV, mode review-only",
-   "desc": "Run workflow on deploy-dev.yml from develop with mode review-only, to read the planned changes. Built, not run yet: nothing is deployed today.",
+   "desc": "Run workflow on deploy-dev.yml from develop with mode review-only, to read the planned changes. A review-only run was made in dev on 2026-12-22.",
    "result": "Green with the change summary of each root in the step summary; nothing is executed, no bundle uploaded, no NAT step, no smoke test. Without a foundation stack the app change set cannot be built and the run says so.",
    "trigger": {
     "type": "manual",
@@ -3029,7 +3021,7 @@
    "id": "man-evidence",
    "group": "Manual deploys",
    "title": "Deploy DEV, mode evidence",
-   "desc": "Like review-only, plus one count line per root for the evidence of a review. Dev only. Built, not run yet: nothing is deployed today.",
+   "desc": "Like review-only, plus one count line per root for the evidence of a review. Dev only. No evidence run is recorded as of 2026-12-22.",
    "result": "Green; change sets created, checked and deleted, count lines in the step summary. Nothing is executed.",
    "trigger": {
     "type": "manual",
@@ -3123,7 +3115,7 @@
    "id": "man-prod",
    "group": "Manual deploys",
    "title": "Deploy PROD by hand",
-   "desc": "Run workflow on deploy-prod.yml from main (no inputs; mode is deploy). Built, not run yet: nothing is deployed today.",
+   "desc": "Run workflow on deploy-prod.yml from main (no inputs; mode is deploy). Prod has never been deployed.",
    "result": "After the approval of the prod environment (if configured) prod is deployed, stack policies set and smoke-tested.",
    "trigger": {
     "type": "manual",
@@ -4201,7 +4193,7 @@
    "id": "x-plan",
    "group": "Destroy DEV",
    "title": "Destroy DEV, mode plan",
-   "desc": "Run workflow on destroy-dev.yml from develop with mode plan (the default). Nothing is deployed today, so the list would be empty.",
+   "desc": "Run workflow on destroy-dev.yml from develop with mode plan (the default). Dev was deployed from these templates and tested end to end on 2026-12-22; prod has never been deployed. After a destroy, both roots show as not existing.",
    "result": "Green: the log lists what would be destroyed. Nothing changes.",
    "trigger": {
     "type": "manual",
@@ -4225,13 +4217,7 @@
      "after": [
       "xguard"
      ],
-     "skip": [
-      1,
-      2,
-      3,
-      4,
-      5
-     ]
+     "skip": [1, 2, 3, 4]
     }
    ]
   },
@@ -4239,8 +4225,8 @@
    "id": "x-destroy",
    "group": "Destroy DEV",
    "title": "Destroy DEV, mode destroy",
-   "desc": "Run workflow from develop with mode destroy and the repository name in confirm.",
-   "result": "Green: NAT off, log buckets emptied, app root and foundation root deleted, nothing left behind.",
+   "desc": "Run workflow from develop with mode destroy and the repository name in confirm. First, outside the workflow, move the weights to another backend in shared-resources and remove this backend's record in the DNS repository; the workflow checks neither. Not exercised as of 2026-12-22.",
+   "result": "Green: NAT off, app root and foundation root deleted, nothing left behind; access logs stay in the shared bucket.",
    "trigger": {
     "type": "manual",
     "title": "Run workflow: Destroy DEV",
@@ -4374,7 +4360,7 @@
       0
      ],
      "outcome": "failed",
-     "failAt": 3,
+     "failAt": 2,
      "note": "DELETE_FAILED in the app root."
     }
    ]
@@ -4412,7 +4398,7 @@
       0
      ],
      "outcome": "failed",
-     "failAt": 5,
+     "failAt": 4,
      "note": "Exit 1 after 4 retries, 60 s apart."
     }
    ]
@@ -4503,7 +4489,7 @@
    "id": "call-deploy",
    "group": "Called by another workflow",
    "title": "deploy.yml called by a deploy workflow",
-   "desc": "deploy.yml has only workflow_call: inputs environment and mode, secrets ROLE_ARN, AWS_ACCOUNT_ID and SUPPORT_EMAIL from the GitHub environment. Built, not run yet: nothing is deployed today.",
+   "desc": "deploy.yml has only workflow_call: inputs environment and mode, secrets ROLE_ARN, AWS_ACCOUNT_ID and SUPPORT_EMAIL from the GitHub environment. Dev was deployed from these templates and tested end to end on 2026-12-22; prod has never been deployed.",
    "result": "One job in three parts; the caller decides the environment and the mode.",
    "trigger": {
     "type": "call",
@@ -4602,7 +4588,7 @@
    "group": "Custom rules scan",
    "title": "Push to main, prod controls pass",
    "desc": "A push to main, for example the merge of a release pull request. The pushed branch maps to prod.",
-   "result": "Green. A local run of the same scan on the develop tree (2026-12-02) with the prod controls gave PASSED 4, FAILED 0. Nothing is deployed.",
+   "result": "Green. A local run of the same scan on the develop tree (2026-12-02) with the prod controls gave PASSED 4, FAILED 0.",
    "trigger": {
     "type": "push",
     "title": "Push or merge to main",
