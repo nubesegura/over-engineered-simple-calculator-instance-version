@@ -177,16 +177,23 @@ def check_rehearsal_gate(env: str, environ: Mapping[str, str]) -> None:
 # --------------------------------------------------------------------------------------------------
 
 
-def stack_status(cfn: Any, name: str) -> str | None:
-    """The status of a stack, or None when it does not exist."""
+def _stack_state(cfn: Any, name: str) -> tuple[str, str] | None:
+    """Status and last update time of a stack (what an execution changes), or None when it does not exist."""
     try:
-        return str(cfn.describe_stacks(StackName=name)["Stacks"][0]["StackStatus"])
+        stack = cfn.describe_stacks(StackName=name)["Stacks"][0]
+        return str(stack["StackStatus"]), str(stack.get("LastUpdatedTime", ""))
     except ClientError as exc:
         if error_code(exc) == "ValidationError" and "does not exist" in str(exc):
             return None
         raise ScriptError(f"cannot read the stack status: {aws_error(exc)}") from exc
     except BotoCoreError as exc:
         raise ScriptError(f"cannot read the stack status: {aws_error(exc)}") from exc
+
+
+def stack_status(cfn: Any, name: str) -> str | None:
+    """The status of a stack, or None when it does not exist."""
+    state = _stack_state(cfn, name)
+    return None if state is None else state[0]
 
 
 def wait_stack(cfn: Any, name: str, sleep: Sleep, accepted: frozenset[str]) -> str | None:
@@ -201,14 +208,23 @@ def wait_stack(cfn: Any, name: str, sleep: Sleep, accepted: frozenset[str]) -> s
     raise ScriptError("timed out waiting for the stack")
 
 
-def _wait_execution_started(cfn: Any, stack_name: str, change_set_name: str, sleep: Sleep) -> None:
-    """Wait until the change set leaves AVAILABLE, so an old terminal stack status is never read as the result."""
+def _wait_execution_started(
+    cfn: Any, stack_name: str, change_set_name: str, before: tuple[str, str] | None, sleep: Sleep
+) -> None:
+    """Wait until the execution shows on the stack, so an old terminal status is never read as the result.
+
+    Both must hold: the change set left AVAILABLE (CloudFormation removes an executed one, so ChangeSetNotFound
+    counts) and the stack status or last update time differs from `before`, read right before the execution.
+    """
     for _ in range(MAX_POLLS):
         try:
             page = cfn.describe_change_set(StackName=stack_name, ChangeSetName=change_set_name)
+            left = page.get("ExecutionStatus") != "AVAILABLE"
         except (ClientError, BotoCoreError) as exc:
-            raise ScriptError(f"cannot read the change set: {aws_error(exc)}") from exc
-        if page.get("ExecutionStatus") != "AVAILABLE":
+            if aws_error(exc) != "ChangeSetNotFound":
+                raise ScriptError(f"cannot read the change set: {aws_error(exc)}") from exc
+            left = True
+        if left and _stack_state(cfn, stack_name) != before:
             return
         sleep(POLL_SECONDS)
     raise ScriptError("timed out waiting for the change set to start executing")
@@ -424,11 +440,12 @@ def _review_and_execute(
         summary.append(f"{root.kind}: review only, change set deleted, nothing executed")
         emit(summary[-1])
         return False, counts
+    before = _stack_state(cfn, root.stack_name)
     try:
         cfn.execute_change_set(StackName=root.stack_name, ChangeSetName=name)
     except (ClientError, BotoCoreError) as exc:
         raise ScriptError(f"cannot execute the change set: {aws_error(exc)}") from exc
-    _wait_execution_started(cfn, root.stack_name, name, sleep)
+    _wait_execution_started(cfn, root.stack_name, name, before, sleep)
     final = wait_stack(
         cfn, root.stack_name, sleep, frozenset({"CREATE_COMPLETE" if kind == "CREATE" else "UPDATE_COMPLETE"})
     )
