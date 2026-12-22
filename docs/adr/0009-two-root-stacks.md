@@ -24,8 +24,10 @@ data stack failed. The other backends of the family deploy a foundation root and
   declares. `samconfig.toml` holds build, validate and package sections only; every deployment is a change set created by the
   deploy script.
 - Prod protection: the deploy script sets `stack-policy-foundation-prod.json` on the foundation root and
-  `stack-policy-data-prod.json` on `DataStack` (deny replace and delete of `HistoryTable`, `KeyProd`, `BackupVault`, and of
-  `DataStack` on the root) and reads them back. Prod is refused until the dev rehearsal of the nested policies has passed. No
+  `stack-policy-data-prod.json` on `DataStack` (deny replace and delete of every DynamoDB table, KMS key and backup vault of
+  `DataStack`, by resource type, and of `DataStack` on the root) and reads them back. A policy names only logical ids that
+  the stack has in that environment (CloudFormation refused `KeyProd` in dev; rule observed, not found in the AWS
+  documentation). Prod is refused until the dev rehearsal of the nested policies has passed. No
   termination protection.
 
 ## Consequences

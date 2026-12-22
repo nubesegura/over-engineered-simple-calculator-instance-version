@@ -36,8 +36,8 @@ Region `us-east-2`, one AWS account per environment. Each environment has two ro
 - App root outputs: `SessionDocumentName`, `LoadBalancerDnsName`, `AutoScalingGroupName`, `TargetGroupArn`.
 - Static values and the five tags live in `parameters/<env>-us-east-2.json`; each root takes the names it declares.
 - Prod protection: the deploy script sets `stack-policy-foundation-prod.json` on the foundation root and
-  `stack-policy-data-prod.json` on `DataStack` (no replace or delete of `HistoryTable`, `KeyProd`, `BackupVault`, nor of
-  `DataStack`). There is no termination protection on the stacks.
+  `stack-policy-data-prod.json` on `DataStack` (no replace or delete of any DynamoDB table, KMS key or backup vault, by
+  resource type; on the root, none of `DataStack`). There is no termination protection on the stacks.
 
 ## Resource inventory
 
