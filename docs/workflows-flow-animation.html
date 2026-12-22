@@ -759,7 +759,7 @@ const DATA = {
     },
     {
      "t": "Foundation change set, guard",
-     "do": "Change set with nested stacks, integrity check, guard (no remove, no replacement), then execute. Review modes create, check and delete it.",
+     "do": "Change set with nested stacks, integrity check, guard (no remove, no replacement except the conditional one of the NAT switch custom resource), then execute. Review modes create, check and delete it.",
      "steps": [
       "Deploy"
      ],
@@ -780,7 +780,7 @@ const DATA = {
     },
     {
      "t": "App change set, guard",
-     "do": "Foundation outputs (masked) as parameters; dev: NAT on again; change set, guard, execute. Review modes create, check and delete it.",
+     "do": "Foundation outputs (masked) as parameters; dev: NAT on again; change set, guard (conditional replacement only of the Auto Scaling group by its launch template and its three dependents), execute. Review modes create, check and delete it.",
      "steps": [
       "Deploy"
      ],
@@ -801,7 +801,7 @@ const DATA = {
     },
     {
      "t": "Rehearse nested stack policies",
-     "do": "cfn_deploy.py check-nested-policy --env dev: sets the prod policy on the dev DataStack, reads it back, restores allow-all. The owner records the pass by hand. The one run of 2026-12-22 was refused; the fixed policy had not run that day.",
+     "do": "cfn_deploy.py check-nested-policy --env dev: sets the prod policy on the dev DataStack, reads it back, restores allow-all. The owner records the pass by hand. The rehearsal was refused once and passed on 2026-12-22 with the fixed policy.",
      "steps": [
       "Rehearse nested stack policies (cfn_deploy.py check-nested-policy --env dev)"
      ],

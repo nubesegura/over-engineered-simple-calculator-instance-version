@@ -289,9 +289,11 @@ target of 1,000 requests per instance is written in `templates/nested/app.yaml`.
 
 ## Known limits
 
-- Not exercised by the dev deployment of 2026-12-22: a full dev night cycle, the rolling update and its rollback, the
-  rehearsal of the nested stack policies, the CPU credit alarm (replaced after that deployment) and the delivery of an alarm e-mail. The NAT
-  switch (`on` at creation) and the night mute rule (scheduled) were checked.
+- Exercised in dev on 2026-12-22: the first creation, one rolling update, the rehearsal of the nested stack policies and the
+  NAT switch (`on`); the night mute rule was checked as scheduled. Not exercised: a full dev night cycle, the rollback of a
+  rolling update and the delivery of an alarm e-mail. The CPU credit alarm receives data but has not been seen firing.
+- In that rolling update the worker asked to complete the drain hook before it was active, so the old instance waited the
+  full 90 s. The worker now retries; this fix has not been exercised in dev.
 - One NAT gateway per environment; if AZ a fails in prod, calculations fail until it returns. A temporary manual gateway in the
   other zone is an owner-authorized option ([ADR 0007](adr/0007-nat-gateway-outbound-path-and-dev-night-schedule.md)).
 - The rollback e-mail rule watches the app root; for the foundation root, read the workflow result.
