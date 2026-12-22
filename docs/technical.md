@@ -88,7 +88,11 @@ Order of `cfn_deploy.py deploy` (after `sam build` of both roots and the front c
 
 Stack status decides the action: missing means create; a completed status means update; `ROLLBACK_COMPLETE` means delete and
 create again; `*_IN_PROGRESS` and `*_FAILED` stop the run. The guard refuses any removal, any replacement not in
-`aws/scripts/guard_allowlist.json` (empty) and any change of a VPC, subnet or security group that would replace it.
+`aws/scripts/guard_allowlist.json` and any change of a VPC, subnet or security group that would replace it. The
+list allows no certain replacement. It accepts two conditional ones, when the named property is the only possible cause:
+the NAT switch custom resource (`ServiceToken`) and the Auto Scaling group (`LaunchTemplate`). When the group is accepted,
+its two scaling policies and its drain hook also pass if their only possible cause is the reference to the group
+(`AutoScalingGroupName`).
 
 The smoke test connects to the load balancer with the `API_HOST_NAME` name (certificate validation on) and requires health
 `200` and `401 UNAUTHORIZED` for an `add` without token on both prefixes.

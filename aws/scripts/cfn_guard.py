@@ -6,10 +6,19 @@ False; `Remove`, `Import`, `Dynamic`, `Conditional` or `True` replacement, a mis
 an unknown action, a nested stack change without `ChangeSetId`, a describe error and a nested change
 set below a nested one refuse the whole root change set.
 
-The only exception is the closed, versioned allow-list in `guard_allowlist.json`: a replacement of one
-resource type, optionally limited to one logical id pattern and one nested stack. It is empty today. A VPC, a
-subnet or a security group is never removed or replaced, and no allow-list entry can change that: a list that
-names a protected type is itself refused.
+The only exceptions are in the closed, versioned allow-list `guard_allowlist.json`, each limited to one
+resource type, a logical id pattern and optionally one nested stack:
+
+- `replacements`: a `Modify` with `Replacement` True. It is empty today.
+- `conditionalReplacements`: a `Modify` with `Replacement` Conditional whose only possible cause is one named
+  property: at least one detail may recreate, and every detail whose `RequiresRecreation` is not `Never` is that
+  property with `Conditionally`.
+- `propagatedReplacements`: a `Modify` with `Replacement` Conditional that only follows from a resource accepted by
+  `conditionalReplacements` in the same change set: every detail that may recreate is the named property with
+  `Always`, evaluated `Dynamic`, from a `ResourceReference` to that resource (`causedBy`).
+
+A VPC, a subnet or a security group is never removed or replaced, and no allow-list entry can change that: a
+list that names a protected type is itself refused.
 """
 
 from __future__ import annotations
@@ -49,6 +58,8 @@ class _Rule:
     type: str
     pattern: re.Pattern[str]
     scope: re.Pattern[str] | None = None
+    property: str | None = None
+    caused_by: str | None = None
 
     def matches(self, detail: dict[str, Any], scope: str = "") -> bool:
         if detail.get("ResourceType") != self.type or not self.pattern.match(str(detail.get("LogicalResourceId"))):
@@ -61,14 +72,22 @@ class AllowList:
     """The closed allow-list: the replacements that may pass."""
 
     replacements: tuple[_Rule, ...]
+    conditional: tuple[_Rule, ...] = ()
+    propagated: tuple[_Rule, ...] = ()
 
 
 EMPTY_ALLOWLIST = AllowList(())
 
 
-def _load_rule(entry: dict[str, Any]) -> _Rule:
+def _load_rule(entry: dict[str, Any], property_name: str | None = None, caused_by: str | None = None) -> _Rule:
     scope = entry.get("scopePattern")
-    return _Rule(str(entry["type"]), re.compile(entry["idPattern"]), re.compile(scope) if scope is not None else None)
+    return _Rule(
+        str(entry["type"]),
+        re.compile(entry["idPattern"]),
+        re.compile(scope) if scope is not None else None,
+        property_name,
+        caused_by,
+    )
 
 
 def load_allowlist(path: Path = ALLOWLIST_FILE) -> AllowList:
@@ -77,13 +96,17 @@ def load_allowlist(path: Path = ALLOWLIST_FILE) -> AllowList:
         data = json.loads(path.read_text(encoding="utf-8"))
         protected = {str(item) for item in data["protectedTypes"]}
         rules = tuple(_load_rule(r) for r in data["replacements"])
+        conditional = tuple(_load_rule(r, str(r["property"])) for r in data["conditionalReplacements"])
+        propagated = tuple(
+            _load_rule(r, str(r["property"]), str(r["causedBy"])) for r in data["propagatedReplacements"]
+        )
     except (OSError, ValueError, KeyError, TypeError, re.error) as exc:
         raise GuardRefusedError([f"the guard allow-list cannot be read ({type(exc).__name__})"]) from exc
     if protected != PROTECTED_TYPES:
         raise GuardRefusedError(["the guard allow-list changes the protected types"])
-    if any(rule.type in PROTECTED_TYPES for rule in rules):
+    if any(rule.type in PROTECTED_TYPES for rule in rules + conditional + propagated):
         raise GuardRefusedError(["the guard allow-list names a protected type"])
-    return AllowList(rules)
+    return AllowList(rules, conditional, propagated)
 
 
 def _label(change: dict[str, Any], scope: str) -> str:
@@ -123,11 +146,70 @@ def _allowed(rules: tuple[_Rule, ...], detail: dict[str, Any], scope: str = "") 
     return any(rule.matches(detail, scope) for rule in rules)
 
 
+def _recreating(detail: dict[str, Any]) -> list[dict[str, Any]]:
+    """The details of a change that may recreate the resource."""
+    return [
+        item for item in detail.get("Details") or [] if (item.get("Target") or {}).get("RequiresRecreation") != "Never"
+    ]
+
+
+def _targets(item: dict[str, Any], property_name: str | None, recreation: str) -> bool:
+    target = item.get("Target") or {}
+    found = (target.get("Attribute"), target.get("Name"), target.get("RequiresRecreation"))
+    return found == ("Properties", property_name, recreation)
+
+
+def _conditional_allowed(rules: tuple[_Rule, ...], detail: dict[str, Any], scope: str) -> bool:
+    """True when the only thing that may recreate the resource is the property of a matching entry."""
+    recreating = _recreating(detail)
+    return bool(recreating) and any(
+        rule.matches(detail, scope) and all(_targets(item, rule.property, "Conditionally") for item in recreating)
+        for rule in rules
+    )
+
+
+def _follows(rule: _Rule, item: dict[str, Any]) -> bool:
+    found = (item.get("Evaluation"), item.get("ChangeSource"), item.get("CausingEntity"))
+    return found == ("Dynamic", "ResourceReference", rule.caused_by) and _targets(item, rule.property, "Always")
+
+
+def _propagated_allowed(allowlist: AllowList, detail: dict[str, Any], scope: str, accepted: frozenset[str]) -> bool:
+    """True when the only thing that may recreate the resource is a reference to an accepted resource."""
+    recreating = _recreating(detail)
+    return bool(recreating) and any(
+        rule.matches(detail, scope) and rule.caused_by in accepted and all(_follows(rule, item) for item in recreating)
+        for rule in allowlist.propagated
+    )
+
+
+def _accepted_causes(allowlist: AllowList, changes: list[dict[str, Any]], scope: str) -> frozenset[str]:
+    """Logical ids of one change set whose conditional replacement the list accepts."""
+    return frozenset(
+        str(detail.get("LogicalResourceId"))
+        for detail in map(_entry, changes)
+        if detail is not None
+        and detail.get("Action") == "Modify"
+        and detail.get("Replacement") == "Conditional"
+        and _conditional_allowed(allowlist.conditional, detail, scope)
+    )
+
+
+def _replacement_allowed(allowlist: AllowList, detail: dict[str, Any], scope: str, accepted: frozenset[str]) -> bool:
+    replacement = detail.get("Replacement")
+    if replacement == "True":
+        return _allowed(allowlist.replacements, detail, scope)
+    return replacement == "Conditional" and (
+        _conditional_allowed(allowlist.conditional, detail, scope)
+        or _propagated_allowed(allowlist, detail, scope, accepted)
+    )
+
+
 def resource_violations(
     changes: list[dict[str, Any]], scope: str = "", allowlist: AllowList = EMPTY_ALLOWLIST
 ) -> list[str]:
     """The rule on one list of changes (no nested stack handling), with the allow-list."""
     violations: list[str] = []
+    accepted = _accepted_causes(allowlist, changes, scope)
     for change in changes:
         detail = _entry(change)
         if detail is None:
@@ -144,8 +226,7 @@ def resource_violations(
             )
             continue
         if action == "Modify":
-            replaced = detail.get("Replacement") == "True" and _allowed(allowlist.replacements, detail, scope)
-            if detail.get("Replacement") != "False" and not replaced:
+            if detail.get("Replacement") != "False" and not _replacement_allowed(allowlist, detail, scope, accepted):
                 violations.append(f"Modify with Replacement={detail.get('Replacement')}: {label}{_causes(detail)}")
             continue
         violations.append(f"{action} is not allowed: {label}")

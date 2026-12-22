@@ -74,15 +74,33 @@ def nested(cfn: GuardCfn, children: dict[str, list[Any]]) -> None:
         cfn.add(f"child-{logical}", changes)
 
 
-def write_allowlist(path: Path, replacements: list[dict[str, Any]], protected: list[str] | None = None) -> Path:
-    protected = protected or ["AWS::EC2::VPC", "AWS::EC2::Subnet", "AWS::EC2::SecurityGroup"]
-    path.write_text(json.dumps({"protectedTypes": protected, "replacements": replacements}), encoding="utf-8")
+def write_allowlist(
+    path: Path,
+    replacements: list[dict[str, Any]],
+    protected: list[str] | None = None,
+    conditional: list[dict[str, Any]] | None = None,
+    propagated: list[dict[str, Any]] | None = None,
+) -> Path:
+    data = {
+        "protectedTypes": protected or ["AWS::EC2::VPC", "AWS::EC2::Subnet", "AWS::EC2::SecurityGroup"],
+        "replacements": replacements,
+        "conditionalReplacements": conditional or [],
+        "propagatedReplacements": propagated or [],
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
     return path
 
 
 def test_the_versioned_allow_list_is_valid_and_closed() -> None:
     allowlist = cfn_guard.load_allowlist(REAL_AWS / "scripts" / "guard_allowlist.json")
     assert allowlist.replacements == ()
+    assert [(rule.type, rule.property) for rule in allowlist.conditional] == [
+        ("Custom::NatSwitch", "ServiceToken"),
+        ("AWS::AutoScaling::AutoScalingGroup", "LaunchTemplate"),
+    ]
+    assert [(rule.pattern.pattern, rule.caused_by) for rule in allowlist.propagated] == [
+        (f"^{logical}$", "AutoScalingGroup") for logical, _ in DEPENDENTS
+    ]
 
 
 def test_adds_and_in_place_modifications_pass() -> None:
@@ -232,3 +250,181 @@ def test_an_entry_that_is_not_a_resource_change_is_refused() -> None:
     cfn = GuardCfn()
     cfn.add("root-set", [{"Type": "Other"}])
     assert "unexpected change entry" in refused(cfn)[0]
+
+
+NAT = ("NetworkStack", "NatSwitchCustomResource", "Custom::NatSwitch", "ServiceToken")
+ASG = ("AppStack", "AutoScalingGroup", "AWS::AutoScaling::AutoScalingGroup", "LaunchTemplate")
+
+
+def cause(name: str, recreation: str = "Conditionally", source: str = "DirectModification", **extra: str) -> Any:
+    target = {"Attribute": "Properties", "Name": name, "RequiresRecreation": recreation}
+    return {"Target": target, "Evaluation": "Static", "ChangeSource": source, **extra}
+
+
+def real_causes(prop: str) -> list[Any]:
+    """The entry seen for the NAT resource; for the group, the two entries of a new launch template version."""
+    if prop == "ServiceToken":
+        return [cause(prop)]
+    version = "LaunchTemplate.LatestVersionNumber"
+    return [
+        {**cause(prop), "Evaluation": "Dynamic"},
+        cause(prop, source="ResourceAttribute", CausingEntity=version),
+        {"Target": {"Attribute": "Tags", "RequiresRecreation": "Never"}, "Evaluation": "Static"},
+    ]
+
+
+def conditional_change(
+    scope: str, logical: str, rtype: str, details: list[Any] | None, replacement: str = "Conditional"
+) -> GuardCfn:
+    entry = change("Modify", logical, rtype, replacement)
+    if details is not None:
+        entry["ResourceChange"]["Details"] = details
+    cfn = GuardCfn()
+    nested(cfn, {scope: [entry]})
+    return cfn
+
+
+@pytest.mark.parametrize(("scope", "logical", "rtype", "prop"), [NAT, ASG])
+def test_the_listed_conditional_replacements_pass(scope: str, logical: str, rtype: str, prop: str) -> None:
+    cfn = conditional_change(scope, logical, rtype, real_causes(prop))
+    check(cfn)
+    assert cfn.deleted == []
+
+
+@pytest.mark.parametrize(("scope", "logical", "rtype", "prop"), [NAT, ASG])
+def test_anything_wider_than_a_listed_conditional_replacement_is_refused(
+    scope: str, logical: str, rtype: str, prop: str
+) -> None:
+    good = real_causes(prop)
+    refusals = [
+        conditional_change(scope, logical, rtype, [*good, cause("VPCZoneIdentifier")]),
+        conditional_change(scope, logical, rtype, [*good, cause(prop, "Always")]),
+        conditional_change(scope, logical, rtype, good, replacement="True"),
+        conditional_change(scope, logical, rtype, None),
+        conditional_change(scope, logical, rtype, []),
+        conditional_change(scope, logical, rtype, [cause(prop, "Never")]),
+        conditional_change(scope, f"{logical}Two", rtype, good),
+        conditional_change("DataStack", logical, rtype, good),
+    ]
+    for cfn in refusals:
+        assert len(refused(cfn)) == 1
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"type": QUEUE, "idPattern": "^Thing$"},
+        {"type": "AWS::EC2::Subnet", "idPattern": "^Thing$", "property": "CidrBlock"},
+    ],
+)
+def test_a_bad_conditional_entry_is_refused(tmp_path: Path, entry: dict[str, Any]) -> None:
+    with pytest.raises(cfn_guard.GuardRefusedError):
+        cfn_guard.load_allowlist(write_allowlist(tmp_path / "a.json", [], conditional=[entry]))
+
+
+DEPENDENTS = (
+    ("CpuTargetPolicy", "AWS::AutoScaling::ScalingPolicy"),
+    ("RequestsPerTargetPolicy", "AWS::AutoScaling::ScalingPolicy"),
+    ("DrainLifecycleHook", "AWS::AutoScaling::LifecycleHook"),
+)
+
+
+def detail(name: str | None, recreation: str, evaluation: str, source: str, entity: str) -> dict[str, Any]:
+    target = {"Attribute": "Properties", "Name": name, "RequiresRecreation": recreation}
+    return {"Target": target, "Evaluation": evaluation, "ChangeSource": source, "CausingEntity": entity}
+
+
+def modified(logical: str, rtype: str, replacement: str, *details: dict[str, Any]) -> Any:
+    entry = change("Modify", logical, rtype, replacement)
+    entry["ResourceChange"]["Details"] = list(details)
+    return entry
+
+
+def propagated_detail(**overrides: str) -> dict[str, Any]:
+    values = {
+        "name": "AutoScalingGroupName",
+        "recreation": "Always",
+        "evaluation": "Dynamic",
+        "source": "ResourceReference",
+        "entity": "AutoScalingGroup",
+    }
+    return detail(**{**values, **overrides})
+
+
+def group(replacement: str = "Conditional", *extra: dict[str, Any]) -> Any:
+    cause_of_it = detail(
+        "LaunchTemplate", "Conditionally", "Dynamic", "ResourceAttribute", "LaunchTemplate.LatestVersionNumber"
+    )
+    return modified("AutoScalingGroup", ASG[2], replacement, cause_of_it, *extra)
+
+
+def app_stack(*replaced: Any, scope: str = "AppStack") -> GuardCfn:
+    """The change set of a new application version in dev; `replaced` overrides entries by logical id."""
+    entries = {logical: modified(logical, rtype, "Conditional", propagated_detail()) for logical, rtype in DEPENDENTS}
+    entries["AutoScalingGroup"] = group()
+    entries["AlarmAtMax"] = change("Modify", "AlarmAtMax", "AWS::CloudWatch::Alarm")
+    entries["LaunchTemplate"] = modified(
+        "LaunchTemplate",
+        "AWS::EC2::LaunchTemplate",
+        "False",
+        detail("LaunchTemplateData", "Never", "Static", "ParameterReference", "BundleKey"),
+    )
+    for entry in replaced:
+        entries[entry["ResourceChange"]["LogicalResourceId"]] = entry
+    cfn = GuardCfn()
+    nested(cfn, {scope: list(entries.values())})
+    return cfn
+
+
+def test_the_change_set_of_a_new_application_version_passes() -> None:
+    cfn = app_stack()
+    check(cfn)
+    assert cfn.deleted == []
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"name": "PolicyType"},
+        {"recreation": "Conditionally"},
+        {"evaluation": "Static"},
+        {"source": "DirectModification"},
+        {"entity": "LaunchTemplate"},
+    ],
+)
+def test_a_dependent_with_another_shape_is_refused(overrides: dict[str, str]) -> None:
+    logical, rtype = DEPENDENTS[0]
+    other = modified(logical, rtype, "Conditional", propagated_detail(), propagated_detail(**overrides))
+    violations = refused(app_stack(other))
+    assert len(violations) == 1
+    assert logical in violations[0]
+
+
+def test_a_dependent_replaced_for_sure_or_not_listed_is_refused() -> None:
+    logical, rtype = DEPENDENTS[2]
+    assert len(refused(app_stack(modified(logical, rtype, "True", propagated_detail())))) == 1
+    assert len(refused(app_stack(modified(logical, rtype, "Conditional")))) == 1
+    assert len(refused(app_stack(modified("OtherHook", rtype, "Conditional", propagated_detail())))) == 1
+    assert len(refused(app_stack(scope="DataStack"))) == len(DEPENDENTS) + 1
+
+
+@pytest.mark.parametrize(
+    "bad_group",
+    [
+        group("True"),
+        group("Conditional", detail("VPCZoneIdentifier", "Conditionally", "Static", "DirectModification", "")),
+    ],
+)
+def test_the_dependents_of_a_refused_group_are_refused(bad_group: Any) -> None:
+    assert len(refused(app_stack(bad_group))) == len(DEPENDENTS) + 1
+
+
+def test_a_dependent_without_the_group_in_its_change_set_is_refused() -> None:
+    logical, rtype = DEPENDENTS[0]
+    dependent = modified(logical, rtype, "Conditional", propagated_detail())
+    alone = GuardCfn()
+    nested(alone, {"AppStack": [dependent]})
+    assert len(refused(alone)) == 1
+    elsewhere = GuardCfn()
+    nested(elsewhere, {"AppStack": [dependent], "DataStack": [group()]})
+    assert len(refused(elsewhere)) == 2
