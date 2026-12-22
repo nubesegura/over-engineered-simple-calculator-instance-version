@@ -232,7 +232,7 @@
      hold   milliseconds to wait before auto-advance (default 1800)
    ===================================================================================================== */
 
-const META = {"title": "Calculator, instance version: scenarios", "subtitle": "How a request, a history write, an instance failure, scaling, an AZ outage, a release and the dev night NAT switch travel through what the repository builds: the network, data and app templates, the instance bootstrap, the API and worker services and the CI gates. Not deployed yet; the deploy workflow and the root stack of ADR 0008 are planned and marked PLANNED. GitHub Actions has no official AWS icon: the generic Git repository icon is used and named in its box.", "asOf": "2026-11-29", "source": "aws/cloudformation/templates (network, data, app), aws/cloudformation/samconfig.toml and parameters, aws/instance (user data, bootstrap, systemd units), aws/scripts/build_bundle.sh, core and aws/src (API, worker, natswitch), .github/workflows (ci.yml, aws-ci.yml, custom-rules-scan.yml), docs/architecture.md, docs/adr/0001-0008", "size": [1240, 800], "node": [160, 56], "envs": ["dev", "prod"]};
+const META = {"title": "Calculator, instance version: scenarios", "subtitle": "How a request, a history write, an instance failure, scaling, an AZ outage, a review-only run, a release, a failed deployment, a dev destroy and the dev night NAT switch travel through what the repository builds: two root CloudFormation stacks per environment (foundation, then app), the instance bootstrap, the API and worker services and the deploy and destroy workflows. Built, not deployed yet: nothing here has been proven in AWS. GitHub Actions has no official AWS icon: the generic Git repository icon is used and named in its box.", "asOf": "2026-12-22", "source": "aws/cloudformation (root and nested templates, stacks.json, stack policies, parameters, samconfig.toml), aws/scripts (cfn_deploy.py, cfn_destroy.py, cfn_guard.py, front_checks.py, bundle.py, smoke_test.py, post_destroy_check.py), aws/instance, aws/src and core, .github/workflows (deploy, deploy-dev, deploy-prod, destroy-dev), docs/adr/0001-0007 and 0009", "size": [1240, 800], "node": [160, 56], "envs": ["dev", "prod"]};
 
 // Official AWS Architecture Icons (07312025 pack), embedded byte for byte by icons.py embed.
 const ICONS = {
@@ -298,10 +298,10 @@ const NODES = {
   "client": {"x": 20, "y": 145, "w": 150, "kind": "client", "icon": "client-light", "title": "Browser", "sub": "web page, ID token", "detail": "The calculator web page (webpage repository). It signs the user in with Cognito and sends the ID token as a bearer token on every API call."},
   "dns": {"x": 20, "y": 40, "w": 150, "kind": "edge", "icon": "route-53", "title": "DNS alias", "sub": "api.<web domain>", "detail": "Weighted alias record owned by the shared-resources repository. It reads the load balancer DNS name and hosted zone id that this backend publishes as SSM parameters."},
   "operator": {"x": 20, "y": 300, "w": 150, "kind": "ops", "icon": "user-light", "title": "Operator", "sub": "runbook, manual", "detail": "Person following the runbook. Acts only where the design names a manual, owner-authorized step."},
-  "workflow": {"x": 20, "y": 690, "w": 150, "kind": "ops", "icon": "git-repository-light", "title": "Deploy workflow", "sub": "GitHub Actions", "badge": "PLANNED", "bk": "warn", "detail": "PLANNED, not in the repository yet: only the CI workflows ci.yml, aws-ci.yml and custom-rules-scan.yml exist. The planned workflow assumes the deploy role through OIDC, builds the bundle with aws/scripts/build_bundle.sh, uploads it and deploys the stacks (today the three samconfig stacks; one root stack once ADR 0008 is built). No official AWS icon: generic Git repository icon."},
-  "alb": {"x": 245, "y": 145, "w": 160, "kind": "edge", "icon": "alb", "title": "Load balancer", "sub": "HTTPS 443, a + b", "detail": "Internet-facing Application Load Balancer, HTTPS 443 only, TLS 1.3/1.2 policy, certificate from the shared parameter. Forwards to the target group on HTTPS 8443; health check GET /api/instance/v1/health every 10 s, 2/2 thresholds, deregistration delay 30 s. No web ACL: WebAclArn is empty in both parameter files (backlog IB-03)."},
-  "natB": {"x": 420, "y": 145, "w": 160, "kind": "edge", "icon": "nat", "title": "Temporary NAT", "sub": "public subnet b", "detail": "Not part of the stack. Optional, owner-authorized runbook step during an AZ a outage in prod; removed afterwards and the network stack redeployed to clear the drift."},
-  "natA": {"x": 595, "y": 145, "w": 160, "kind": "edge", "icon": "nat", "title": "NAT gateway", "sub": "public subnet a", "badge": "ON", "bk": "ok", "detail": "One zonal NAT gateway with an Elastic IP, the only outbound path to AWS APIs and the Cognito keys (ADR 0007). Prod: always on, single gateway (DEV-07). Dev: created at 08:00 and removed at 22:00 America/Panama by the switch function."},
+  "workflow": {"x": 20, "y": 690, "w": 150, "kind": "ops", "icon": "git-repository-light", "title": "Workflows", "sub": "GitHub Actions", "detail": "deploy-dev.yml (push to develop when DEPLOY_ON_PUSH is true, or a manual run) and deploy-prod.yml (push to main under the same variable, or a manual run) call deploy.yml after the ci job; destroy-dev.yml is manual and dev only. They assume the deploy role through OIDC and run the scripts in aws/scripts. Never run here against AWS yet. No official AWS icon: generic Git repository icon."},
+  "alb": {"x": 245, "y": 145, "w": 160, "kind": "edge", "icon": "alb", "title": "Load balancer", "sub": "HTTPS 443, a + b", "detail": "Internet-facing Application Load Balancer, HTTPS 443 only, TLS 1.3/1.2 policy, certificate from the shared parameter. Forwards to the target group on HTTPS 8443; health check GET /api/instance/v1/health every 10 s, 2/2 thresholds, deregistration delay 30 s."},
+  "natB": {"x": 420, "y": 145, "w": 160, "kind": "edge", "icon": "nat", "title": "Temporary NAT", "sub": "public subnet b", "detail": "Not part of the stacks. Optional, owner-authorized runbook step during an AZ a outage in prod; removed afterwards, with the private route back on the NAT gateway of the foundation root."},
+  "natA": {"x": 595, "y": 145, "w": 160, "kind": "edge", "icon": "nat", "title": "NAT gateway", "sub": "public subnet a", "badge": "ON", "bk": "ok", "detail": "One zonal NAT gateway with an Elastic IP, the only outbound path to AWS APIs and the Cognito keys (ADR 0007). Prod: always on, single gateway. Dev: created at 08:00 and removed at 22:00 America/Panama by the switch function."},
   "ec2a": {"x": 245, "y": 305, "w": 160, "kind": "compute", "icon": "ec2-instance", "title": "Instance AZ a", "sub": "API + worker", "badge": "HEALTHY", "bk": "ok", "detail": "EC2 instance (t4g.micro dev, t4g.small prod, Amazon Linux 2023 arm64) in private subnet a. Runs the API (Uvicorn HTTPS 8443) and the history worker as two systemd services."},
   "ec2b": {"x": 420, "y": 305, "w": 160, "kind": "compute", "icon": "ec2-instance", "title": "Instance AZ b", "sub": "API + worker", "badge": "HEALTHY", "bk": "ok", "detail": "Second instance in private subnet b. Prod keeps at least two instances, one per zone; dev runs one instance (scales to two)."},
   "ec2c": {"x": 595, "y": 305, "w": 160, "kind": "compute", "icon": "ec2-instance", "title": "Extra instance", "sub": "launch template", "badge": "BOOTING", "bk": "info", "detail": "An instance launched by Auto Scaling: a replacement, a scale-out or the temporary extra instance of a rolling update. Same launch template: IMDSv2, no key pair, no public IP, encrypted gp3 root."},
@@ -311,21 +311,22 @@ const NODES = {
   "evb": {"x": 815, "y": 175, "w": 175, "kind": "data", "icon": "eventbridge-custom-event-bus", "title": "Event bus", "sub": "custom, with archive", "detail": "Custom EventBridge bus. Rule calc-performed sends CalculationPerformed to the history queue; rule internal-errors sends InternalErrorOccurred to the alerts topic. Retries and an events DLQ on both rules; archive 14 days dev, 30 days prod."},
   "sqs": {"x": 815, "y": 255, "w": 175, "kind": "data", "icon": "sqs-queue", "title": "History queue", "sub": "SQS, KMS key", "detail": "Worker input: visibility 60 s, retention 4 days, long polling 20 s, redrive to the DLQ after 3 receives; customer managed key, TLS-only policy."},
   "dlq": {"x": 815, "y": 335, "w": 175, "kind": "data", "icon": "sqs-queue", "title": "History DLQ", "sub": "keeps 14 days", "detail": "Dead-letter queue for history messages that failed three times. The history-dlq alarm fires on any message."},
-  "defbus": {"x": 815, "y": 415, "w": 175, "kind": "ops", "icon": "eventbridge-default-event-bus", "title": "Default bus", "sub": "failure rules", "detail": "Rules on the default event bus, all to the alerts topic: launch-failed (Auto Scaling launch or terminate unsuccessful for this group) and deploy-failed (rollback of the App stack itself), both in App, plus backup-failed (prod only, failed backup jobs) in Data."},
+  "defbus": {"x": 815, "y": 415, "w": 175, "kind": "ops", "icon": "eventbridge-default-event-bus", "title": "Default bus", "sub": "failure rules", "detail": "Rules on the default event bus, all to the alerts topic: launch-failed (Auto Scaling launch or terminate unsuccessful for this group) and deploy-failed (rollback of the app root or its nested stack), both in AppStack, plus backup-failed (prod only, failed backup, copy or restore jobs) in DataStack."},
   "ddb": {"x": 815, "y": 590, "w": 175, "kind": "data", "icon": "dynamodb-table", "title": "History table", "sub": "DynamoDB on-demand", "detail": "Calculation records (id, index by-occurred-at), customer managed key. Prod adds point-in-time recovery 35 days, deletion protection and daily backups kept 35 days."},
   "lambda": {"x": 815, "y": 690, "w": 175, "kind": "ops", "icon": "lambda-function", "title": "NAT switch", "sub": "Lambda, dev only", "detail": "Function fnc-useast2-oecalc-instance-natswitch-dev (Python 3.14, arm64, outside the VPC). Idempotent actions on, check and off; also the custom resource of the network stack."},
   "sns": {"x": 1015, "y": 175, "w": 180, "kind": "ops", "icon": "sns-topic", "title": "Alerts topic", "sub": "SNS, mail to support", "detail": "Alerts topic with an email subscription to the support address (kept out of the repository). Receives alarms, internal errors, launch failures and failed deployments."},
-  "cw": {"x": 1015, "y": 335, "w": 180, "kind": "ops", "icon": "cw-alarm", "title": "CloudWatch", "sub": "alarms, metric filters", "detail": "16 alarms per environment (for example unhealthy-hosts, healthy-below-min, target-5xx, history-dlq, worker-failed, logs-silent, at-max, credits-low) plus the 4 target tracking alarms of Auto Scaling. Dev has a night mute rule."},
-  "s3": {"x": 420, "y": 690, "w": 160, "kind": "data", "icon": "s3-bucket", "title": "Artifacts bucket", "sub": "accounts baseline", "detail": "SAM artifacts bucket of the accounts baseline. Holds the packaged templates and the application bundles <repo>/<env>/<commit>.tar.gz."},
-  "cfn": {"x": 595, "y": 690, "w": 160, "kind": "ops", "icon": "cloudformation", "title": "CloudFormation", "sub": "app stack", "detail": "The App stack stk-useast2-oecalc-instance-app-<env> owns the launch template, the Auto Scaling group and its rolling update and creation policy (app.yaml). Network and Data are separate stacks today; the root stack with nested stacks of ADR 0008 is PLANNED."},
+  "cw": {"x": 1015, "y": 335, "w": 180, "kind": "ops", "icon": "cw-alarm", "title": "CloudWatch", "sub": "alarms, metric filters", "detail": "16 alarms per environment (for example unhealthy-hosts, healthy-below-min, target-5xx, history-dlq, worker-failed, logs-silent, at-max, credits-low) plus the 4 target tracking alarms of Auto Scaling. Dev has a night mute rule. Log groups: api, worker, system and session (Session Manager transcripts)."},
+  "s3": {"x": 420, "y": 690, "w": 160, "kind": "data", "icon": "s3-bucket", "title": "Artifacts bucket", "sub": "add-ons repository", "detail": "SAM artifacts bucket owned by another repository; its name is read from the SSM parameter /addons/org/sam-artifacts/bucket-name. Holds the packaged templates and the application bundles <repo>/<env>/<commit>.tar.gz."},
+  "cfn": {"x": 595, "y": 690, "w": 160, "kind": "ops", "icon": "cloudformation", "title": "CloudFormation", "sub": "two root stacks", "detail": "Deploys two root stacks per environment through reviewed change sets: foundation (nested DataStack, then NetworkStack) and app (nested AppStack, which owns the launch template, the Auto Scaling group, its rolling update and creation policy). No exports: the deploy script reads the foundation outputs and passes them to the app root as parameters."},
   "sched": {"x": 1015, "y": 690, "w": 180, "kind": "ops", "icon": "eventbridge-scheduler", "title": "Scheduler", "sub": "08:00 / 08:15 / 22:00", "detail": "Three EventBridge Scheduler schedules in dev, time zone America/Panama: on at 08:00, check at 08:15, off at 22:00. Retry 2, DLQ."},
-  "stkRoot": {"x": 905, "y": 80, "w": 210, "h": 66, "kind": "ops", "icon": "cloudformation-stack", "title": "Root", "sub": "stk-useast2-oecalc-\ninstance-<env>", "badge": "PLANNED", "bk": "warn", "detail": "PLANNED, not in the repository: ADR 0008 (accepted 2026-11-16) makes one root stack per environment with the nested stacks Data, Network and App. Today the three templates are separate stacks linked by exports; see the table under the diagram."},
-  "stkNet": {"x": 800, "y": 200, "w": 200, "h": 66, "kind": "edge", "icon": "cloudformation-stack", "title": "Network", "sub": "stk-useast2-oecalc-\ninstance-network-<env>", "badge": "SAM", "bk": "info", "detail": "As built: template aws/cloudformation/templates/network.yaml (SAM transform), samconfig section <env>-us-east-2-network. The VPC, its routes and endpoints, the NAT path and the dev NAT switch; 32 resources, see the table under the diagram."},
-  "stkData": {"x": 1015, "y": 200, "w": 200, "h": 66, "kind": "data", "icon": "cloudformation-stack", "title": "Data", "sub": "stk-useast2-oecalc-\ninstance-data-<env>", "badge": "CFN", "bk": "info", "detail": "As built: template aws/cloudformation/templates/data.yaml (plain CloudFormation, deployed with sam deploy), samconfig section <env>-us-east-2-data. Key, history table, events, queues and alerts topic; 23 resources, see the table under the diagram."},
-  "stkApp": {"x": 905, "y": 410, "w": 210, "h": 70, "kind": "compute", "icon": "cloudformation-stack", "title": "App", "sub": "stk-useast2-oecalc-\ninstance-app-<env>", "badge": "CFN", "bk": "info", "detail": "As built: template aws/cloudformation/templates/app.yaml (plain CloudFormation, deployed with sam deploy), samconfig section <env>-us-east-2-app. Instances, load balancer, logs and alarms, reading 21 exports of Network and Data; 47 resources, see the table under the diagram."},
-  "xShared": {"x": 10, "y": 410, "w": 172, "h": 56, "kind": "edge", "icon": "route-53", "title": "shared-resources", "sub": "not documented", "detail": "Another repository (over-engineered-simple-calculator-shared-resources). Publishes the certificate parameter /oecalc/<env>/api-certificate-arn and owns the weighted DNS alias that reads the two parameters App publishes. Its stack names and IaC tool are not documented in this repository; Route 53 icon as its dominant service."},
-  "xBase": {"x": 10, "y": 505, "w": 172, "h": 56, "kind": "data", "icon": "s3-bucket", "title": "accounts baseline", "sub": "not documented", "detail": "Another repository. Provides the SAM artifacts bucket (name passed as ArtifactsBucketName), the permissions boundary iamp-useast2-baseline-boundary-org of every role here (Network, Data and App), the Session Manager log group (SessionLogGroupName) and the deploy role. Stack names and IaC tool not documented here; S3 icon as its dominant service."},
-  "xWeb": {"x": 10, "y": 600, "w": 172, "h": 56, "kind": "auth", "icon": "cognito", "title": "webpage", "sub": "not documented", "detail": "Another repository. Owns the Cognito user pool; its pool id and app client id reach App as the parameters CognitoUserPoolId and CognitoAppClientId from GitHub environment variables, not from a stack output. Stack names not documented here; Cognito icon as its dominant service."}
+  "stkNet": {"x": 1025, "y": 200, "w": 170, "h": 66, "kind": "edge", "icon": "cloudformation-stack", "title": "NetworkStack", "sub": "nested in\nfoundation", "badge": "SAM", "bk": "info", "detail": "Nested template templates/nested/network.yaml (SAM transform): VPC, routes, gateway endpoints, NAT path, dev NAT switch and prod flow logs; 32 resources, see the table under the diagram. Created after DataStack because it receives KeyArn."},
+  "stkData": {"x": 790, "y": 200, "w": 170, "h": 66, "kind": "data", "icon": "cloudformation-stack", "title": "DataStack", "sub": "nested in\nfoundation", "badge": "CFN", "bk": "info", "detail": "Nested template templates/nested/data.yaml: key, history table, event bus and rules, queues, alerts topic and prod backups; 23 resources, see the table under the diagram. CloudFormation generates its stack name from the root name. Prod: its own stack policy denies replacing or deleting the table, the key and the backup vault."},
+  "stkApp": {"x": 880, "y": 480, "w": 210, "h": 70, "kind": "compute", "icon": "cloudformation-stack", "title": "AppStack", "sub": "nested in\nthe app root", "badge": "CFN", "bk": "info", "detail": "Nested template templates/nested/app.yaml: security groups, instance role, launch template, Auto Scaling group, load balancer, logs, Session Manager document, alarms and failure rules; 49 resources, see the table under the diagram."},
+  "xShared": {"x": 10, "y": 410, "w": 172, "h": 56, "kind": "edge", "icon": "route-53", "title": "shared-resources", "sub": "not documented", "detail": "Another repository (over-engineered-simple-calculator-shared-resources). Publishes the certificate parameter /oecalc/<env>/api-certificate-arn and owns the weighted DNS alias that reads the two parameters AppStack publishes. Route 53 icon as its dominant service."},
+  "xBase": {"x": 10, "y": 505, "w": 172, "h": 56, "kind": "data", "icon": "s3-bucket", "title": "base + add-ons", "sub": "other repositories", "detail": "Accounts baseline: the permissions boundary iamp-useast2-baseline-boundary-org of every role here and the deploy role. Add-ons: the SAM artifacts bucket and the SSM parameter /addons/org/sam-artifacts/bucket-name that holds its name. S3 icon as the dominant service."},
+  "xWeb": {"x": 10, "y": 600, "w": 172, "h": 56, "kind": "auth", "icon": "cognito", "title": "webpage", "sub": "not documented", "detail": "Another repository. Owns the Cognito user pool; its pool id and app client id reach the app root as the parameters CognitoUserPoolId and CognitoAppClientId from GitHub environment variables. Cognito icon as its dominant service."},
+  "stkFnd": {"x": 880, "y": 75, "w": 222, "h": 66, "kind": "ops", "icon": "cloudformation-stack", "title": "Foundation root", "sub": "stk-useast2-oecalc-\ninstance-foundation-<env>", "badge": "SAM", "bk": "info", "detail": "Root stack aws/cloudformation/templates/root-foundation.yaml. Creates DataStack, then NetworkStack (which receives KeyArn). Deployed first and deleted last; its outputs are read by the deploy script. Prod gets a stack policy that denies replacing or deleting DataStack."},
+  "stkApprt": {"x": 880, "y": 350, "w": 210, "h": 66, "kind": "ops", "icon": "cloudformation-stack", "title": "App root", "sub": "stk-useast2-oecalc-\ninstance-app-<env>", "badge": "SAM", "bk": "info", "detail": "Root stack aws/cloudformation/templates/root-app.yaml. Creates the nested AppStack. Takes the foundation outputs as typed parameters (no exports, no Fn::ImportValue). Deployed second and deleted first; it changes with every application deploy."}
 };
 
 const EDGES = {
@@ -355,8 +356,8 @@ const EDGES = {
   "asg-c": {"from": "asg", "to": "ec2c", "kind": "control", "fromSide": "r", "toSide": "b", "toAt": 0.5},
   "cw-asg": {"from": "cw", "to": "asg", "kind": "control", "fromSide": "b", "toSide": "b", "toAt": 0.38, "via": [[1105, 505], [500, 505]], "label": "target tracking", "labelAt": 0.35},
   "asg-defbus": {"from": "asg", "to": "defbus", "kind": "event", "fromSide": "b", "toSide": "l", "fromAt": 0.8, "toAt": 0.85, "via": [[563, 490], [800, 490]], "label": "launch failed", "labelAt": 0.55},
-  "wf-s3": {"from": "workflow", "to": "s3", "kind": "data", "fromSide": "r", "toSide": "l", "label": "upload bundle", "labelAt": 0.4},
-  "wf-cfn": {"from": "workflow", "to": "cfn", "kind": "control", "fromSide": "b", "toSide": "b", "via": [[95, 770], [675, 770]], "label": "deploy (planned)", "labelAt": 0.5},
+  "wf-s3": {"from": "workflow", "to": "s3", "kind": "data", "fromSide": "r", "toSide": "l", "label": "upload", "labelAt": 0.4},
+  "wf-cfn": {"from": "workflow", "to": "cfn", "kind": "control", "fromSide": "b", "toSide": "b", "via": [[95, 770], [675, 770]], "label": "change sets", "labelAt": 0.5},
   "cfn-asg": {"from": "cfn", "to": "asg", "kind": "control", "fromSide": "t", "toSide": "b", "fromAt": 0.2, "toAt": 0.247, "via": [[627, 522], [480, 522]], "label": "rolling update", "labelAt": 0.62},
   "c-cfn": {"from": "ec2c", "to": "cfn", "kind": "call", "fromSide": "r", "toSide": "r", "toAt": 0.7, "via": [[782, 333], [782, 729]], "label": "signal", "labelAt": 0.15},
   "cfn-defbus": {"from": "cfn", "to": "defbus", "kind": "event", "fromSide": "r", "toSide": "l", "fromAt": 0.3, "toAt": 0.5, "via": [[797, 707], [797, 443]], "label": "rollback", "labelAt": 0.5},
@@ -365,63 +366,328 @@ const EDGES = {
   "op-natB": {"from": "operator", "to": "natB", "kind": "control", "fromSide": "r", "toSide": "t", "toAt": 0.3, "via": [[222, 328], [222, 100], [468, 100]]},
   "b-natB": {"from": "ec2b", "to": "natB", "kind": "call", "fromSide": "t", "toSide": "b", "fromAt": 0.35, "toAt": 0.35},
   "natB-evb": {"from": "natB", "to": "evb", "kind": "call", "fromSide": "t", "toSide": "l", "fromAt": 0.7, "toAt": 0.2, "via": [[532, 88], [795, 88], [795, 186]]},
-  "net-app": {"from": "stkNet", "to": "stkApp", "kind": "event", "fromSide": "b", "toSide": "t", "fromAt": 0.75, "toAt": 0.214, "label": "10 exports", "labelSide": -1, "state": "off"},
-  "data-app": {"from": "stkData", "to": "stkApp", "kind": "event", "fromSide": "b", "toSide": "t", "fromAt": 0.25, "toAt": 0.762, "label": "11 exports", "state": "off"},
-  "root-net": {"from": "stkRoot", "to": "stkNet", "kind": "control", "fromSide": "b", "toSide": "t", "fromAt": 0.1, "toAt": 0.63, "label": "KeyArn", "labelSide": -1, "state": "off"},
-  "root-data": {"from": "stkRoot", "to": "stkData", "kind": "control", "fromSide": "b", "toSide": "t", "fromAt": 0.9, "toAt": 0.395, "label": "first", "state": "off"},
-  "root-app": {"from": "stkRoot", "to": "stkApp", "kind": "control", "fromSide": "b", "toSide": "t", "fromAt": 0.488, "toAt": 0.488, "label": "outputs", "labelAt": 0.1, "state": "off"},
-  "shared-app": {"from": "xShared", "to": "stkApp", "kind": "event", "fromSide": "r", "toSide": "l", "fromAt": 0.35, "toAt": 0.28, "label": "certificate ARN (SSM)", "labelAt": 0.45, "state": "off"},
-  "app-shared": {"from": "stkApp", "to": "xShared", "kind": "event", "fromSide": "l", "toSide": "r", "fromAt": 0.5, "toAt": 0.625, "label": "2 SSM parameters: DNS name, zone id", "labelAt": 0.55, "labelSide": -1, "state": "off"},
-  "base-net": {"from": "xBase", "to": "stkNet", "kind": "event", "fromSide": "r", "toSide": "b", "fromAt": 0.25, "toAt": 0.15, "via": [[830, 519]], "label": "bucket name, boundary", "labelAt": 0.3, "state": "off"},
-  "base-app": {"from": "xBase", "to": "stkApp", "kind": "event", "fromSide": "r", "toSide": "l", "fromAt": 0.75, "toAt": 0.8, "via": [[870, 547], [870, 466]], "label": "bucket, boundary, session logs", "labelAt": 0.3, "labelSide": -1, "state": "off"},
-  "web-app": {"from": "xWeb", "to": "stkApp", "kind": "event", "fromSide": "r", "toSide": "b", "toAt": 0.5, "via": [[1010, 628]], "label": "Cognito ids (GitHub variables)", "labelAt": 0.35, "state": "off"}
+  "root-net": {"from": "stkFnd", "to": "stkNet", "kind": "control", "fromSide": "b", "toSide": "t", "fromAt": 0.92, "toAt": 0.3, "label": "second", "state": "off"},
+  "root-data": {"from": "stkFnd", "to": "stkData", "kind": "control", "fromSide": "b", "toSide": "t", "fromAt": 0.08, "toAt": 0.7, "label": "first", "state": "off"},
+  "shared-app": {"from": "xShared", "to": "stkApprt", "kind": "event", "fromSide": "r", "toSide": "l", "fromAt": 0.35, "toAt": 0.25, "label": "certificate ARN (SSM)", "labelAt": 0.45, "state": "off"},
+  "app-shared": {"from": "stkApp", "to": "xShared", "kind": "event", "fromSide": "l", "toSide": "r", "fromAt": 0.5, "toAt": 0.75, "label": "2 SSM parameters: DNS name, zone id", "labelAt": 0.5, "labelSide": -1, "state": "off"},
+  "base-app": {"from": "xBase", "to": "stkApprt", "kind": "event", "fromSide": "r", "toSide": "l", "fromAt": 0.6, "toAt": 0.75, "via": [[740, 539], [740, 400]], "label": "bucket name, boundary", "labelAt": 0.25, "state": "off"},
+  "web-app": {"from": "xWeb", "to": "stkApprt", "kind": "event", "fromSide": "r", "toSide": "r", "via": [[1150, 628], [1150, 383]], "label": "Cognito ids (GitHub variables)", "labelAt": 0.25, "state": "off"},
+  "wf-alb": {"from": "workflow", "to": "alb", "kind": "call", "fromSide": "r", "toSide": "l", "fromAt": 0.2, "toAt": 0.8, "via": [[212, 707], [212, 190]], "label": "smoke test", "labelAt": 0.6, "state": "off"},
+  "wf-lambda": {"from": "workflow", "to": "lambda", "kind": "control", "fromSide": "b", "toSide": "b", "fromAt": 0.75, "via": [[140, 782], [895, 782]], "label": "NAT on / off", "labelAt": 0.75, "state": "off"},
+  "data-net": {"from": "stkData", "to": "stkNet", "kind": "event", "fromSide": "r", "toSide": "l", "label": "KeyArn", "state": "off"},
+  "fnd-app": {"from": "stkFnd", "to": "stkApprt", "kind": "event", "fromSide": "b", "toSide": "t", "label": "outputs as parameters", "labelAt": 0.82, "state": "off"},
+  "app-nest": {"from": "stkApprt", "to": "stkApp", "kind": "control", "fromSide": "b", "toSide": "t", "label": "nests", "state": "off"},
+  "base-fnd": {"from": "xBase", "to": "stkFnd", "kind": "event", "fromSide": "r", "toSide": "l", "fromAt": 0.25, "via": [[760, 519], [760, 108]], "label": "bucket name, boundary", "labelAt": 0.71, "state": "off"}
 };
 
 // One starting state per scene: nodes outside the scene are hidden, edges it does not use are off.
 const STATES = {
-  "calc": {"nodes": {"operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "sns": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkRoot": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}}, "edges": {"c-dns": "on", "c-alb": "on", "alb-a": "on", "alb-b": "off", "alb-c": "off", "a-nat": "on", "b-nat": "on", "c-nat": "off", "nat-cog": "on", "nat-evb": "on", "nat-sqs": "on", "evb-sqs": "on", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "off", "a-vpce": "on", "b-vpce": "on", "c-vpce": "off", "vpce-ddb": "on", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off"}, "labels": {}},
-  "errors": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "ec2b": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "vpce": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkRoot": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "off", "alb-c": "off", "a-nat": "on", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "on", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "on", "defbus-sns": "off", "cw-sns": "on", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off"}, "labels": {}},
-  "dlq": {"nodes": {"client": {"mode": "hidden"}, "dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "alb": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "ec2a": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkRoot": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "off", "alb-a": "off", "alb-b": "off", "alb-c": "off", "a-nat": "off", "b-nat": "on", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "on", "evb-sqs": "on", "sqs-dlq": "on", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "on", "a-vpce": "off", "b-vpce": "on", "c-vpce": "off", "vpce-ddb": "on", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off"}, "labels": {}},
-  "replace": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "stkRoot": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "on", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "on", "cw-sns": "on", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "on", "asg-a": "off", "asg-b": "on", "asg-c": "off", "cw-asg": "off", "asg-defbus": "on", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off"}, "labels": {}},
-  "scale": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "stkRoot": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "on", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "on", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "on", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "on", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off"}, "labels": {}},
-  "az": {"nodes": {"dns": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "stkRoot": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "on", "alb-c": "off", "a-nat": "on", "b-nat": "on", "c-nat": "off", "nat-cog": "off", "nat-evb": "on", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "on", "a-vpce": "off", "b-vpce": "on", "c-vpce": "off", "vpce-ddb": "on", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off"}, "labels": {}},
-  "deploy": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "sns": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "stkRoot": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "off", "alb-a": "on", "alb-b": "off", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "off", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "on", "asg-a": "on", "asg-b": "on", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "on", "wf-cfn": "on", "cfn-asg": "on", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off"}, "labels": {}},
-  "rollback": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "vpce": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "stkRoot": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "on", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "on", "cw-sns": "off", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "on", "cfn-asg": "on", "c-cfn": "off", "cfn-defbus": "on", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off"}, "labels": {}},
-  "night": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "ec2b": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "stkRoot": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "off", "alb-c": "off", "a-nat": "on", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "on", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "on", "a-vpce": "on", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "on", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "on", "lambda-nat": "on", "op-natB": "off", "b-natB": "off", "natB-evb": "off"}, "labels": {}},
-  "stacks": {"nodes": {"client": {"mode": "hidden"}, "dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "alb": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "ec2a": {"mode": "hidden"}, "ec2b": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "vpce": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "sns": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkNet": {"mode": "standby"}, "stkData": {"mode": "standby"}, "stkApp": {"mode": "standby"}, "xShared": {"mode": "standby"}, "xBase": {"mode": "standby"}, "xWeb": {"mode": "standby"}, "stkRoot": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "off", "alb-a": "off", "alb-b": "off", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "off", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off"}}
+  "calc": {"nodes": {"operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "sns": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "on", "c-alb": "on", "alb-a": "on", "alb-b": "off", "alb-c": "off", "a-nat": "on", "b-nat": "on", "c-nat": "off", "nat-cog": "on", "nat-evb": "on", "nat-sqs": "on", "evb-sqs": "on", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "off", "a-vpce": "on", "b-vpce": "on", "c-vpce": "off", "vpce-ddb": "on", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "errors": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "ec2b": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "vpce": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "off", "alb-c": "off", "a-nat": "on", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "on", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "on", "defbus-sns": "off", "cw-sns": "on", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "dlq": {"nodes": {"client": {"mode": "hidden"}, "dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "alb": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "ec2a": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "off", "alb-a": "off", "alb-b": "off", "alb-c": "off", "a-nat": "off", "b-nat": "on", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "on", "evb-sqs": "on", "sqs-dlq": "on", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "on", "a-vpce": "off", "b-vpce": "on", "c-vpce": "off", "vpce-ddb": "on", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "replace": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "on", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "on", "cw-sns": "on", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "on", "asg-a": "off", "asg-b": "on", "asg-c": "off", "cw-asg": "off", "asg-defbus": "on", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "scale": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "on", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "on", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "on", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "on", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "az": {"nodes": {"dns": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "on", "alb-c": "off", "a-nat": "on", "b-nat": "on", "c-nat": "off", "nat-cog": "off", "nat-evb": "on", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "on", "a-vpce": "off", "b-vpce": "on", "c-vpce": "off", "vpce-ddb": "on", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "deploy": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "sns": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "off", "alb-a": "on", "alb-b": "off", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "off", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "on", "asg-a": "on", "asg-b": "on", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "on", "wf-cfn": "on", "cfn-asg": "on", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "rollback": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "vpce": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "on", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "on", "cw-sns": "off", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "on", "cfn-asg": "on", "c-cfn": "off", "cfn-defbus": "on", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "night": {"nodes": {"dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "ec2b": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "on", "alb-a": "on", "alb-b": "off", "alb-c": "off", "a-nat": "on", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "on", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "on", "a-vpce": "on", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "on", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "on", "lambda-nat": "on", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "stacks": {"nodes": {"client": {"mode": "hidden"}, "dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "workflow": {"mode": "hidden"}, "alb": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "ec2a": {"mode": "hidden"}, "ec2b": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "vpce": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "sns": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "cfn": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkNet": {"mode": "standby"}, "stkData": {"mode": "standby"}, "stkApp": {"mode": "standby"}, "xShared": {"mode": "standby"}, "xBase": {"mode": "standby"}, "xWeb": {"mode": "standby"}, "stkFnd": {"mode": "standby"}, "stkApprt": {"mode": "standby"}}, "edges": {"c-dns": "off", "c-alb": "off", "alb-a": "off", "alb-b": "off", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "off", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "off", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}},
+  "review": {"nodes": {"client": {"mode": "hidden"}, "dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "alb": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "natA": {"mode": "hidden"}, "ec2a": {"mode": "hidden"}, "ec2b": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "asg": {"mode": "hidden"}, "vpce": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "sns": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "off", "alb-a": "off", "alb-b": "off", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "off", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "on", "wf-cfn": "on", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "firstfail": {"nodes": {"client": {"mode": "hidden"}, "dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "ec2b": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "vpce": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "evb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "sns": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "off", "alb-a": "off", "alb-b": "off", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "off", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "on", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}},
+  "destroy": {"nodes": {"client": {"mode": "hidden"}, "dns": {"mode": "hidden"}, "operator": {"mode": "hidden"}, "natB": {"mode": "hidden"}, "ec2c": {"mode": "hidden"}, "vpce": {"mode": "hidden"}, "cognito": {"mode": "hidden"}, "dlq": {"mode": "hidden"}, "defbus": {"mode": "hidden"}, "sns": {"mode": "hidden"}, "cw": {"mode": "hidden"}, "s3": {"mode": "hidden"}, "sched": {"mode": "hidden"}, "stkNet": {"mode": "hidden"}, "stkData": {"mode": "hidden"}, "stkApp": {"mode": "hidden"}, "xShared": {"mode": "hidden"}, "xBase": {"mode": "hidden"}, "xWeb": {"mode": "hidden"}, "stkFnd": {"mode": "hidden"}, "stkApprt": {"mode": "hidden"}}, "edges": {"c-dns": "off", "c-alb": "off", "alb-a": "off", "alb-b": "off", "alb-c": "off", "a-nat": "off", "b-nat": "off", "c-nat": "off", "nat-cog": "off", "nat-evb": "off", "nat-sqs": "off", "evb-sqs": "off", "sqs-dlq": "off", "evb-sns": "off", "defbus-sns": "off", "cw-sns": "off", "a-vpce": "off", "b-vpce": "off", "c-vpce": "off", "vpce-ddb": "off", "vpce-s3": "off", "asg-a": "off", "asg-b": "off", "asg-c": "off", "cw-asg": "off", "asg-defbus": "off", "wf-s3": "off", "wf-cfn": "on", "cfn-asg": "off", "c-cfn": "off", "cfn-defbus": "off", "sched-lambda": "off", "lambda-nat": "off", "op-natB": "off", "b-natB": "off", "natB-evb": "off", "root-net": "off", "root-data": "off", "shared-app": "off", "app-shared": "off", "base-app": "off", "web-app": "off", "wf-alb": "off", "wf-lambda": "off", "data-net": "off", "fnd-app": "off", "app-nest": "off", "base-fnd": "off"}, "labels": {}}
 };
 
 const SCENES = [
-  {"id": "calc", "tab": "1. Calculation", "start": "calc", "desc": "The main request: a signed-in user asks for a calculation, gets the answer at once, and the history is written afterwards by the worker.", "steps": [{"title": "The browser finds the API and connects", "text": "The web page calls api.<web domain>; a weighted alias record owned by the shared-resources repository points that name at this load balancer. The browser opens HTTPS on port 443 and sends the user's Cognito ID token.", "flow": ["c-dns", "~c-dns", "c-alb"]}, {"title": "The load balancer picks a healthy instance", "text": "It ends TLS with the shared certificate and forwards the request over HTTPS 8443 to a healthy instance in either Availability Zone. Each instance has its own one-day self-signed certificate for this hop; no web firewall is attached (backlog IB-03).", "flow": ["alb-a"]}, {"title": "The API checks the ID token", "text": "The API process verifies the signature with the cached user pool keys, then the issuer, expiry, token_use and audience. The keys are fetched through the NAT gateway only when the cache is empty.", "flow": ["a-nat", "nat-cog", "~nat-cog", "~a-nat"], "pulse": ["ec2a"]}, {"title": "The result is computed and an event is published", "text": "The calculator core computes the result and publishes CalculationPerformed to the custom event bus through the NAT gateway. If the publish fails the client gets a 500 to retry, never a 200 whose record would be lost.", "flow": ["a-nat", "nat-evb"]}, {"title": "The answer goes back", "text": "The client receives 200 with the result, the calculation id and the CORS header. The history is written afterwards, asynchronously.", "flow": ["~alb-a", "~c-alb"], "nodes": {"client": {"badge": "200", "bk": "ok"}}}, {"title": "A rule sends the event to the history queue", "text": "The calc-performed rule delivers the event to the history queue, with retries and an events DLQ for undeliverable events. The bus archive keeps the events for replay (14 days dev, 30 days prod).", "flow": ["evb-sqs"], "pulse": ["sqs"]}, {"title": "A history worker receives the message", "text": "Every instance runs the history worker as its own service; it long-polls the queue (20 s) through the NAT gateway. Any instance can take the message, here the one in AZ b.", "flow": ["b-nat", "nat-sqs", "~nat-sqs", "~b-nat"]}, {"title": "The worker writes the record", "text": "The record goes to the history table through the DynamoDB gateway endpoint, so it never crosses the internet. The message is deleted only after the write succeeds; a repeated delivery of the same id is stored once.", "flow": ["b-vpce", "vpce-ddb", "~vpce-ddb", "~b-vpce"], "pulse": ["ddb"]}, {"title": "Reading the history", "text": "GET /history checks the token the same way and reads the table through the gateway endpoint, at most 100 items per page with a cursor. With the keys cached it does not use the NAT gateway.", "flow": ["c-alb", "alb-a", "a-vpce", "vpce-ddb", "~vpce-ddb", "~a-vpce", "~alb-a", "~c-alb"], "nodes": {"client": {"badge": "200", "bk": "ok"}}}]},
+  {"id": "calc", "tab": "1. Calculation", "start": "calc", "desc": "The main request: a signed-in user asks for a calculation, gets the answer at once, and the history is written afterwards by the worker.", "steps": [{"title": "The browser finds the API and connects", "text": "The web page calls api.<web domain>; a weighted alias record owned by the shared-resources repository points that name at this load balancer. The browser opens HTTPS on port 443 and sends the user's Cognito ID token.", "flow": ["c-dns", "~c-dns", "c-alb"]}, {"title": "The load balancer picks a healthy instance", "text": "It ends TLS with the shared certificate and forwards the request over HTTPS 8443 to a healthy instance in either Availability Zone. Each instance has its own one-day self-signed certificate for this hop.", "flow": ["alb-a"]}, {"title": "The API checks the ID token", "text": "The API process verifies the signature with the cached user pool keys, then the issuer, expiry, token_use and audience. The keys are fetched through the NAT gateway only when the cache is empty.", "flow": ["a-nat", "nat-cog", "~nat-cog", "~a-nat"], "pulse": ["ec2a"]}, {"title": "The result is computed and an event is published", "text": "The calculator core computes the result and publishes CalculationPerformed to the custom event bus through the NAT gateway. If the publish fails the client gets a 500 to retry, never a 200 whose record would be lost.", "flow": ["a-nat", "nat-evb"]}, {"title": "The answer goes back", "text": "The client receives 200 with the result, the calculation id and the CORS header. The history is written afterwards, asynchronously.", "flow": ["~alb-a", "~c-alb"], "nodes": {"client": {"badge": "200", "bk": "ok"}}}, {"title": "A rule sends the event to the history queue", "text": "The calc-performed rule delivers the event to the history queue, with retries and an events DLQ for undeliverable events. The bus archive keeps the events for replay (14 days dev, 30 days prod).", "flow": ["evb-sqs"], "pulse": ["sqs"]}, {"title": "A history worker receives the message", "text": "Every instance runs the history worker as its own service; it long-polls the queue (20 s) through the NAT gateway. Any instance can take the message, here the one in AZ b.", "flow": ["b-nat", "nat-sqs", "~nat-sqs", "~b-nat"]}, {"title": "The worker writes the record", "text": "The record goes to the history table through the DynamoDB gateway endpoint, so it never crosses the internet. The message is deleted only after the write succeeds; a repeated delivery of the same id is stored once.", "flow": ["b-vpce", "vpce-ddb", "~vpce-ddb", "~b-vpce"], "pulse": ["ddb"]}, {"title": "Reading the history", "text": "GET /history checks the token the same way and reads the table through the gateway endpoint, at most 100 items per page with a cursor. With the keys cached it does not use the NAT gateway.", "flow": ["c-alb", "alb-a", "a-vpce", "vpce-ddb", "~vpce-ddb", "~a-vpce", "~alb-a", "~c-alb"], "nodes": {"client": {"badge": "200", "bk": "ok"}}}]},
   {"id": "errors", "tab": "2. Request errors", "start": "errors", "desc": "What the client sees when a request is rejected or fails, and how an unexpected failure reaches the support mailbox.", "steps": [{"title": "No token or a bad token: 401", "text": "The API rejects the request in its own process and answers 401 with the standard error body and the CORS header. The load balancer's JWT validation is not used because its 401 cannot carry that body.", "flow": ["c-alb", "alb-a", "~alb-a", "~c-alb"], "nodes": {"client": {"badge": "401", "bk": "warn"}}}, {"title": "Invalid input: 400", "text": "Operands that cannot be parsed or are out of range get 400 with an error code such as INVALID_OPERAND. Nothing is published, so nothing reaches the history.", "flow": ["c-alb", "alb-a", "~alb-a", "~c-alb"], "nodes": {"client": {"badge": "400", "bk": "warn"}}}, {"title": "Unexpected failure: 500", "text": "Any other exception answers 500 INTERNAL_ERROR with the request id, and the error with its stack frames goes to the API log. The target-5xx alarm counts these answers.", "flow": ["c-alb", "alb-a", "~alb-a", "~c-alb"], "nodes": {"client": {"badge": "500", "bk": "bad"}}, "alarm": ["ec2a"]}, {"title": "The API reports the internal error", "text": "It publishes InternalErrorOccurred to the custom event bus through the NAT gateway. The correlation id ties the mail to the request log.", "flow": ["a-nat", "nat-evb"]}, {"title": "The alerts topic mails the support address", "text": "The internal-errors rule sends the event to the alerts topic, which mails the confirmed support subscription. The topic is encrypted with the customer managed key.", "flow": ["evb-sns"], "pulse": ["sns"]}, {"title": "If the report itself fails", "text": "The API logs ERROR_NOTIFIER_FAILED; a metric filter counts it and the notifier-failed alarm mails through the same topic. A lost notification is still seen.", "flow": ["cw-sns"], "alarm": ["cw"]}]},
   {"id": "dlq", "tab": "3. History write failure", "start": "dlq", "desc": "A history message that cannot be stored is retried by the queue and, after three receives, parked in the dead-letter queue with an alarm.", "steps": [{"title": "A history message is waiting", "text": "The calc-performed rule has delivered a CalculationPerformed event to the history queue. The queue keeps messages for 4 days.", "flow": ["evb-sqs"], "pulse": ["sqs"]}, {"title": "The worker cannot store it", "text": "The worker receives the message, but the message is invalid or the write fails, for example when the table throttles. The handler never crashes: it logs outcome=failed and leaves the message in the queue.", "flow": ["b-nat", "nat-sqs", "~nat-sqs", "~b-nat", "b-vpce", "!vpce-ddb"]}, {"title": "The message comes back", "text": "After the 60 s visibility timeout the queue offers the message again, to any worker. Each attempt counts as one receive.", "flow": ["nat-sqs", "~nat-sqs"], "nodes": {"sqs": {"badge": "RETRY", "bk": "warn"}}}, {"title": "After three receives it moves to the DLQ", "text": "The redrive policy moves the message to the history dead-letter queue, which keeps it 14 days. That calculation is missing from the history until someone acts on the DLQ.", "flow": ["sqs-dlq"], "nodes": {"sqs": {"badge": ""}, "dlq": {"badge": "1 MESSAGE", "bk": "bad"}}}, {"title": "Alarms mail the support address", "text": "history-dlq fires on any message in the DLQ and worker-failed on the failed outcome lines; table-throttle watches the table. All of them notify the alerts topic.", "flow": ["cw-sns"], "alarm": ["cw", "dlq"]}]},
   {"id": "replace", "tab": "4. Instance failure", "start": "replace", "desc": "One instance stops passing the health check: the load balancer routes around it and Auto Scaling replaces it with a freshly booted copy.", "steps": [{"title": "The instance in AZ b turns unhealthy", "text": "The load balancer calls GET /api/instance/v1/health every 10 s; it fails when the API does not answer or the worker's sign of life is too old (503). Two failed checks in a row mark the target unhealthy.", "nodes": {"ec2b": {"mode": "down", "badge": "UNHEALTHY", "bk": "bad"}}, "flow": ["!alb-b"], "alarm": ["ec2b"]}, {"title": "Traffic goes to the healthy instance", "text": "The load balancer only routes to healthy targets, so clients are served from AZ a. In dev, with a single instance, requests fail until the replacement is healthy.", "edges": {"alb-b": "idle"}, "flow": ["c-alb", "alb-a", "~alb-a", "~c-alb"]}, {"title": "The unhealthy-hosts alarm mails", "text": "unhealthy-hosts fires on any unhealthy target, and healthy-below-min when fewer healthy hosts than the group minimum remain. Both notify the alerts topic.", "flow": ["cw-sns"], "alarm": ["cw"]}, {"title": "Auto Scaling starts the termination", "text": "The group uses the load balancer health check, so it replaces the unhealthy instance. The 90 s lifecycle hook lets the worker stop polling, finish in-flight messages and complete the hook while the target drains for 30 s.", "flow": ["asg-b"], "nodes": {"ec2b": {"badge": "DRAINING", "bk": "warn"}}}, {"title": "A replacement is launched", "text": "Auto Scaling launches a new instance from the launch template in one of the two private subnets. Amazon Linux 2023 arm64, IMDSv2, no key pair, no public address.", "nodes": {"ec2b": {"mode": "standby", "badge": "TERMINATED", "bk": "idle"}, "ec2c": {"mode": "normal", "badge": "BOOTING", "bk": "info", "sub": "replacement"}}, "flow": ["asg-c"], "edges": {"asg-c": "on"}}, {"title": "The bootstrap installs the verified bundle", "text": "User data downloads the application bundle from the artifacts bucket through the S3 gateway endpoint and refuses it if the SHA-256 does not match. It writes a one-day self-signed certificate, then starts the worker and the API.", "flow": ["c-vpce", "vpce-s3", "~vpce-s3", "~c-vpce"], "edges": {"c-vpce": "on"}}, {"title": "The new instance joins the load balancer", "text": "After the local health check answers 200, the load balancer needs two healthy checks before it sends traffic; Auto Scaling allows a 300 s grace period. Outside a CloudFormation update the success signal of the bootstrap is ignored.", "nodes": {"ec2c": {"badge": "HEALTHY", "bk": "ok"}}, "edges": {"alb-b": "off", "alb-c": "on"}, "flow": ["alb-c"]}, {"title": "If the launch fails instead", "text": "A launch or termination that fails emits an Auto Scaling event on the default bus. The launch-failed rule, filtered on this group, mails the alerts topic.", "flow": ["asg-defbus", "defbus-sns"]}]},
-  {"id": "scale", "tab": "5. Scale out and in", "start": "scale", "desc": "Target tracking adds an instance when requests or CPU rise and removes one when they fall, between the minimum and the maximum of the group.", "steps": [{"title": "Load rises", "text": "More requests arrive and every instance receives more of them. Auto Scaling watches requests per target and average CPU.", "flow": ["c-alb", ["alb-a", "alb-b"]], "pulse": ["cw"]}, {"title": "A target tracking alarm fires", "text": "The targets are 1,000 requests per minute per target and the CPU baseline of the burstable type (dev 10 %, prod 20 %), so the group grows before CPU credits run out. These alarms are managed by Auto Scaling.", "nodes": {"cw": {"badge": "HIGH", "bk": "warn"}}, "alarm": ["cw"]}, {"title": "Auto Scaling adds one instance", "text": "Capacity rises by what the policy asks, never above the maximum (dev 2, prod 4). There is no scheduled or predictive scaling.", "nodes": {"ec2c": {"mode": "normal", "badge": "BOOTING", "bk": "info", "sub": "scale-out"}}, "flow": ["cw-asg", "asg-c"], "edges": {"asg-c": "on"}}, {"title": "It boots like any replacement", "text": "Same launch template and the same verified bundle through the S3 gateway endpoint. It needs two healthy checks before it receives traffic.", "flow": ["c-vpce", "vpce-s3", "~vpce-s3", "~c-vpce"], "edges": {"c-vpce": "on"}}, {"title": "Traffic is spread over more instances", "text": "The load balancer adds the new target; during the 120 s instance warmup its metrics do not count toward scaling. Requests per target fall back toward the target value.", "nodes": {"ec2c": {"badge": "HEALTHY", "bk": "ok"}, "cw": {"badge": ""}}, "flow": ["c-alb", ["alb-a", "alb-b", "alb-c"]], "edges": {"alb-c": "on"}}, {"title": "At the maximum, a mail", "text": "When the group reaches its maximum, the at-max alarm mails: until a web firewall exists, the maximum is the only cost guard. credits-low warns when CPU credits run down.", "flow": ["cw-sns"], "alarm": ["cw"]}, {"title": "Load falls and the group scales in", "text": "Target tracking removes an instance when the metrics stay low, never below the minimum (dev 1, prod 2); Auto Scaling picks which one, the template sets no termination policy. The lifecycle hook drains it like a replacement.", "nodes": {"ec2c": {"mode": "standby", "badge": "DRAINING", "bk": "warn"}}, "edges": {"alb-c": "idle"}, "flow": ["cw-asg", "asg-c"]}]},
-  {"id": "az", "tab": "6. AZ a outage (prod)", "start": "az", "desc": "Prod loses Availability Zone a, where its only NAT gateway lives. Reads keep working, calculations fail until the zone returns or an operator adds a temporary gateway.", "steps": [{"title": "Availability Zone a fails", "text": "Prod runs one instance per zone but a single NAT gateway, in AZ a (accepted deviation DEV-07). Losing AZ a removes that instance and the only outbound path to AWS APIs.", "nodes": {"ec2a": {"mode": "down", "badge": "DOWN", "bk": "bad"}, "natA": {"mode": "down", "badge": "DOWN", "bk": "bad"}}, "edges": {"a-nat": "off", "alb-a": "idle", "nat-evb": "idle", "b-nat": "idle"}, "alarm": ["ec2a", "natA"]}, {"title": "The load balancer serves from AZ b", "text": "The instance in AZ b stays healthy, because the health check does not test the outbound path. All requests now go to it.", "flow": ["c-alb", "!alb-a", "alb-b"]}, {"title": "History reads and health still work", "text": "DynamoDB is reached through the gateway endpoint, which does not depend on the NAT gateway. GET /history answers normally.", "flow": ["b-vpce", "vpce-ddb", "~vpce-ddb", "~b-vpce", "~alb-b", "~c-alb"], "nodes": {"client": {"badge": "READS OK", "bk": "ok"}}}, {"title": "Every calculation returns 500", "text": "Publishing CalculationPerformed needs the NAT gateway, so the API answers 500. Internal-error mails are lost too, logs wait on disk, and Session Manager and deployments stop.", "flow": ["c-alb", "alb-b", "!b-nat"], "nodes": {"client": {"badge": "CALC 500", "bk": "bad"}}}, {"title": "Alarms mail the support address", "text": "target-5xx counts the 500 answers and logs-silent fires when the API log stops arriving. Alarms and the topic are regional services, so the mail is still sent.", "flow": ["cw-sns"], "alarm": ["cw"]}, {"title": "Default recovery: wait for AZ a", "text": "When AZ a returns, the NAT gateway and its route work again without any action. Whether Auto Scaling launches a replacement for the lost instance in AZ b meanwhile is not described in the design.", "pulse": ["natA", "ec2a"]}, {"title": "Optional: a temporary NAT gateway in AZ b", "text": "Only with the owner's authorization, an operator creates a NAT gateway in public subnet b and points the private route table at it. This is a manual change outside the stack.", "nodes": {"natB": {"mode": "normal"}, "operator": {"badge": "MANUAL", "bk": "warn"}}, "flow": ["op-natB"], "edges": {"op-natB": "on"}}, {"title": "Calculations work again", "text": "Traffic from AZ b leaves through the temporary gateway (cross-AZ data costs cents). Afterwards the operator removes it and redeploys the network stack to clear the drift.", "edges": {"b-nat": "off", "b-natB": "on", "natB-evb": "on"}, "flow": ["b-natB", "natB-evb"], "nodes": {"client": {"badge": "OK", "bk": "ok"}}}]},
-  {"id": "deploy", "tab": "7. Deployment", "start": "deploy", "desc": "A new version reaches the instances by replacement: CloudFormation rolls the Auto Scaling group one instance at a time and waits for a healthy signal. The rolling update, the signals and the bootstrap are in the repository; the deploy workflow that starts it is PLANNED.", "steps": [{"title": "PLANNED: the workflow builds and uploads the bundle", "text": "aws/scripts/build_bundle.sh packs CPython 3.14 standalone (arm64), the pinned wheels and the application into one archive. The planned deploy workflow uploads it to the artifacts bucket under <repo>/<env>/<commit>.tar.gz.", "flow": ["wf-s3"], "pulse": ["s3"]}, {"title": "PLANNED: the workflow deploys the App stack", "text": "The planned workflow runs sam deploy of the App stack (one root stack once ADR 0008 is built); the launch template user data now carries the new bundle key and its SHA-256. In dev it first turns the NAT gateway on, because booting instances need the outbound path.", "flow": ["wf-cfn"], "nodes": {"cfn": {"badge": "UPDATING", "bk": "info"}}}, {"title": "The rolling update starts", "text": "CloudFormation replaces one instance at a time and keeps at least the minimum in service (dev 1, prod 2). Health replacement, AZ rebalancing, alarm actions and scheduled actions are suspended meanwhile.", "flow": ["cfn-asg"], "pulse": ["asg"]}, {"title": "An extra instance comes first", "text": "Because capacity equals the minimum, a temporary extra instance is launched before any old one is removed. That is why the maximum must be larger than the minimum.", "nodes": {"ec2c": {"mode": "normal", "badge": "BOOTING", "bk": "info", "sub": "new version"}}, "flow": ["asg-c"], "edges": {"asg-c": "on"}}, {"title": "The new version installs itself", "text": "The bootstrap downloads the bundle through the S3 gateway endpoint, checks its SHA-256 and starts the services. A mismatch stops the boot and signals failure.", "flow": ["c-vpce", "vpce-s3", "~vpce-s3", "~c-vpce"], "edges": {"c-vpce": "on"}}, {"title": "Signal only when the load balancer agrees", "text": "After the local check, the bootstrap polls the target health every 10 s, up to 240 s, and sends the success signal only when the target is healthy. Each batch may wait up to 15 minutes.", "nodes": {"ec2c": {"badge": "HEALTHY", "bk": "ok"}}, "flow": ["alb-c", "c-cfn"], "edges": {"alb-c": "on", "c-cfn": "on"}}, {"title": "An old instance drains and leaves", "text": "Auto Scaling terminates an old instance: the target drains for 30 s and the worker completes the 90 s lifecycle hook as soon as it is done. The rollout is designed to return no 5xx.", "nodes": {"ec2a": {"mode": "standby", "badge": "TERMINATED", "bk": "idle"}}, "edges": {"alb-a": "idle"}, "flow": ["asg-a"]}, {"title": "Repeat until every instance runs the new version", "text": "In prod the same cycle replaces the second instance, about 5 minutes per instance. A new Amazon Linux image also arrives only this way: patching is done by replacement.", "nodes": {"ec2b": {"badge": "UPDATED", "bk": "ok", "sub": "new version"}, "cfn": {"badge": "COMPLETE", "bk": "ok"}}, "flow": ["asg-b"]}]},
-  {"id": "rollback", "tab": "8. Failed deployment", "start": "rollback", "desc": "A new version that never becomes healthy is rolled back by CloudFormation on its own, and the failure is mailed once.", "steps": [{"title": "The new version does not become healthy", "text": "The rolling update launches the extra instance, but its target never passes the health check, for example because the bundle is broken.", "nodes": {"cfn": {"badge": "UPDATING", "bk": "info"}, "ec2c": {"mode": "down", "badge": "UNHEALTHY", "bk": "bad", "sub": "new version"}}, "flow": ["wf-cfn", "cfn-asg", "asg-c", "!alb-c"], "edges": {"asg-c": "on", "alb-c": "on"}}, {"title": "Clients still use the old version", "text": "The old instances stay in service because the update keeps the minimum running. Users see no change.", "flow": ["c-alb", ["alb-a", "alb-b"]]}, {"title": "No success signal", "text": "The bootstrap sends a failure signal after 240 s without a healthy target, or no signal arrives within the 15-minute pause. Either way CloudFormation counts the batch as failed.", "nodes": {"cfn": {"badge": "FAILED", "bk": "bad"}}, "flow": ["!c-cfn"], "edges": {"c-cfn": "on"}}, {"title": "CloudFormation rolls back", "text": "The whole deployment returns to the previous launch template version and the extra instance is removed. The previous bundle is used again as long as its object still exists in the bucket.", "nodes": {"cfn": {"badge": "ROLLING BACK", "bk": "warn"}, "ec2c": {"mode": "standby", "badge": "REMOVED", "bk": "idle"}}, "edges": {"alb-c": "off"}, "flow": ["cfn-asg", "asg-c"]}, {"title": "The failed deployment is mailed", "text": "The deploy-failed rule on the default bus matches a rollback status of the App stack itself and mails the alerts topic once. The planned workflow job would fail as well.", "flow": ["cfn-defbus", "defbus-sns"], "pulse": ["sns"], "nodes": {"cfn": {"badge": "ROLLED BACK", "bk": "warn"}}}, {"title": "A stuck rollback needs the runbook", "text": "If the rollback itself fails (UPDATE_ROLLBACK_FAILED), the planned workflow stops with the status and the runbook section and never deletes anything by itself. The environment stays blocked until an operator continues the rollback.", "pulse": ["workflow", "cfn"]}]},
-  {"id": "night", "tab": "9. Dev night switch", "start": "night", "desc": "Dev only: the NAT gateway is removed every night from 22:00 to 08:00 (America/Panama) to save cost; this is the accepted dev outage DEV-06.", "steps": [{"title": "22:00: the schedule switches off", "text": "EventBridge Scheduler invokes the NAT switch function with the action off (asynchronous, 2 retries, DLQ). Prod keeps its NAT gateway all the time.", "flow": ["sched-lambda"]}, {"title": "The NAT gateway is removed", "text": "The function deletes the default route and then the NAT gateway; the Elastic IP stays allocated. It skips and logs while a stack operation is in progress, so a deployment that crosses 22:00 is not cut.", "nodes": {"natA": {"mode": "down", "badge": "OFF", "bk": "bad"}}, "edges": {"a-nat": "idle", "nat-evb": "idle"}, "flow": ["lambda-nat"]}, {"title": "Outbound-dependent alarms are muted", "text": "A mute rule silences logs-silent, worker-heartbeat, worker-failed, notifier-failed and target-5xx from 22:00 to 08:20. unhealthy-hosts, healthy-below-min, elb-5xx and the switch alarms are never muted.", "nodes": {"cw": {"badge": "MUTED", "bk": "idle"}}, "pulse": ["cw"]}, {"title": "At night: reads work, calculations fail", "text": "Health and history reads still answer through the DynamoDB gateway endpoint. Calculations return 500 because the event bus is unreachable, error mails are lost and logs wait on disk.", "nodes": {"client": {"badge": "CALC 500", "bk": "bad"}}, "flow": ["c-alb", "alb-a", "a-vpce", "vpce-ddb", "~vpce-ddb", "~a-vpce", "!a-nat"]}, {"title": "08:00: the schedule switches on", "text": "The function finds or creates the NAT gateway with the stack's Elastic IP and the mandatory tags, waits until it is available, then creates or replaces the default route. Every action is idempotent, so retries converge.", "nodes": {"natA": {"mode": "normal", "badge": "ON", "bk": "ok"}}, "edges": {"a-nat": "on", "nat-evb": "on"}, "flow": ["sched-lambda", "lambda-nat"]}, {"title": "Calculations work again", "text": "Events reach the bus again through the NAT gateway. The mute window ends at 08:20.", "nodes": {"client": {"badge": "200", "bk": "ok"}}, "flow": ["c-alb", "alb-a", "a-nat", "nat-evb"]}, {"title": "08:15: the check catches a missed start", "text": "If the gateway is not available or the route is not active, the check action runs on again and then fails on purpose. The unmuted natswitch-errors alarm mails, so a missed 08:00 run is not hidden by the night mute.", "nodes": {"cw": {"badge": "", "bk": "idle"}}, "flow": ["sched-lambda", "cw-sns"], "alarm": ["cw"]}]},
-  {"id": "stacks", "tab": "10. Stacks", "start": "stacks", "desc": "What each environment runs once deployed (nothing is deployed yet) and under which name: one CloudFormation stack per template in aws/cloudformation/templates (a stack is the unit), as built in the repository, then the root stack of ADR 0008 that is planned but not built. The resources of each stack are in the table under the diagram.", "steps": [{"title": "stk-useast2-oecalc-instance-network-<env>", "text": "First in deploy order, with sam deploy (SAM transform): VPC, subnets, routes, gateway endpoints, Elastic IP, prod NAT gateway and flow logs, and the dev NAT switch with its schedules. App needs its VPC, subnet and endpoint ids, so it publishes them as exports.", "nodes": {"stkNet": {"mode": "normal"}}, "pulse": ["stkNet"]}, {"title": "stk-useast2-oecalc-instance-data-<env>", "text": "Imports nothing from Network; it deploys after Network and is deleted before it (network.yaml): KMS key, history table, event bus and rules, queues, alerts topic and prod backups. App needs the key, table, bus, queue and topic, so they are exports too.", "nodes": {"stkData": {"mode": "normal"}}, "pulse": ["stkData"]}, {"title": "stk-useast2-oecalc-instance-app-<env>", "text": "Last in deploy order: security groups, instance role, launch template, Auto Scaling group, load balancer, logs and 16 alarms. It reads 21 exports with Fn::ImportValue, which locks them: Network and Data cannot change or drop an export while App uses it.", "nodes": {"stkApp": {"mode": "normal"}}, "edges": {"net-app": "on", "data-app": "on"}, "flow": [["net-app", "data-app"]], "pulse": ["stkApp"]}, {"title": "Values from and to other repositories", "text": "The accounts baseline gives the artifacts bucket, the role boundary (also used by Data) and the session log group; shared-resources the certificate; webpage the Cognito ids through GitHub variables. App publishes two SSM parameters that shared-resources reads for the DNS alias.", "nodes": {"xShared": {"mode": "normal"}, "xBase": {"mode": "normal"}, "xWeb": {"mode": "normal"}}, "edges": {"shared-app": "on", "app-shared": "on", "base-net": "on", "base-app": "on", "web-app": "on"}, "flow": [["shared-app", "base-net", "base-app", "web-app"], "app-shared"]}, {"title": "PLANNED (ADR 0008): one root stack with nested stacks", "text": "Not built yet: root.yaml does not exist and App still uses Fn::ImportValue. The plan deploys only stk-useast2-oecalc-instance-<env>, which creates Data, then Network (gets KeyArn), then App, passing outputs as parameters, so the exports go away.", "nodes": {"stkRoot": {"mode": "normal"}, "stkNet": {"sub": "planned nested:\n<root>-Network-<suffix>", "badge": "PLANNED", "bk": "warn"}, "stkData": {"sub": "planned nested:\n<root>-Data-<suffix>", "badge": "PLANNED", "bk": "warn"}, "stkApp": {"sub": "planned nested:\n<root>-App-<suffix>", "badge": "PLANNED", "bk": "warn"}}, "edges": {"net-app": "idle", "data-app": "idle", "root-net": "on", "root-data": "on", "root-app": "on"}, "flow": ["root-data", "root-net", "root-app"], "pulse": ["stkRoot"]}, {"title": "As built today: three stacks per environment", "text": "The repository defines Network, Data and App per environment (dev, prod) in us-east-2; none is deployed yet and the root is only planned. The table under the diagram lists their 102 resources (32, 23 and 47); in an account, aws cloudformation list-stack-resources lists one stack (read-only).", "nodes": {"stkRoot": {"mode": "standby"}, "stkNet": {"sub": "stk-useast2-oecalc-\ninstance-network-<env>", "badge": "SAM", "bk": "info"}, "stkData": {"sub": "stk-useast2-oecalc-\ninstance-data-<env>", "badge": "CFN", "bk": "info"}, "stkApp": {"sub": "stk-useast2-oecalc-\ninstance-app-<env>", "badge": "CFN", "bk": "info"}}, "edges": {"net-app": "on", "data-app": "on", "root-net": "off", "root-data": "off", "root-app": "off"}, "pulse": ["stkNet", "stkData", "stkApp"]}]}
+  {"id": "scale", "tab": "5. Scale out and in", "start": "scale", "desc": "Target tracking adds an instance when requests or CPU rise and removes one when they fall, between the minimum and the maximum of the group.", "steps": [{"title": "Load rises", "text": "More requests arrive and every instance receives more of them. Auto Scaling watches requests per target and average CPU.", "flow": ["c-alb", ["alb-a", "alb-b"]], "pulse": ["cw"]}, {"title": "A target tracking alarm fires", "text": "The targets are 1,000 requests per minute per target and the CPU baseline of the burstable type (dev 10 %, prod 20 %), so the group grows before CPU credits run out. These alarms are managed by Auto Scaling.", "nodes": {"cw": {"badge": "HIGH", "bk": "warn"}}, "alarm": ["cw"]}, {"title": "Auto Scaling adds one instance", "text": "Capacity rises by what the policy asks, never above the maximum (dev 2, prod 4). There is no scheduled or predictive scaling.", "nodes": {"ec2c": {"mode": "normal", "badge": "BOOTING", "bk": "info", "sub": "scale-out"}}, "flow": ["cw-asg", "asg-c"], "edges": {"asg-c": "on"}}, {"title": "It boots like any replacement", "text": "Same launch template and the same verified bundle through the S3 gateway endpoint. It needs two healthy checks before it receives traffic.", "flow": ["c-vpce", "vpce-s3", "~vpce-s3", "~c-vpce"], "edges": {"c-vpce": "on"}}, {"title": "Traffic is spread over more instances", "text": "The load balancer adds the new target; during the 120 s instance warmup its metrics do not count toward scaling. Requests per target fall back toward the target value.", "nodes": {"ec2c": {"badge": "HEALTHY", "bk": "ok"}, "cw": {"badge": ""}}, "flow": ["c-alb", ["alb-a", "alb-b", "alb-c"]], "edges": {"alb-c": "on"}}, {"title": "At the maximum, a mail", "text": "When the group reaches its maximum, the at-max alarm mails: the maximum of the group caps the cost. credits-low warns when CPU credits run down.", "flow": ["cw-sns"], "alarm": ["cw"]}, {"title": "Load falls and the group scales in", "text": "Target tracking removes an instance when the metrics stay low, never below the minimum (dev 1, prod 2); Auto Scaling picks which one, the template sets no termination policy. The lifecycle hook drains it like a replacement.", "nodes": {"ec2c": {"mode": "standby", "badge": "DRAINING", "bk": "warn"}}, "edges": {"alb-c": "idle"}, "flow": ["cw-asg", "asg-c"]}]},
+  {"id": "az", "tab": "6. AZ a outage (prod)", "start": "az", "desc": "Prod loses Availability Zone a, where its only NAT gateway lives. Reads keep working, calculations fail until the zone returns or an operator adds a temporary gateway.", "steps": [{"title": "Availability Zone a fails", "text": "Prod runs one instance per zone but a single NAT gateway, in AZ a (an accepted cost decision). Losing AZ a removes that instance and the only outbound path to AWS APIs.", "nodes": {"ec2a": {"mode": "down", "badge": "DOWN", "bk": "bad"}, "natA": {"mode": "down", "badge": "DOWN", "bk": "bad"}}, "edges": {"a-nat": "off", "alb-a": "idle", "nat-evb": "idle", "b-nat": "idle"}, "alarm": ["ec2a", "natA"]}, {"title": "The load balancer serves from AZ b", "text": "The instance in AZ b stays healthy, because the health check does not test the outbound path. All requests now go to it.", "flow": ["c-alb", "!alb-a", "alb-b"]}, {"title": "History reads and health still work", "text": "DynamoDB is reached through the gateway endpoint, which does not depend on the NAT gateway. GET /history answers normally.", "flow": ["b-vpce", "vpce-ddb", "~vpce-ddb", "~b-vpce", "~alb-b", "~c-alb"], "nodes": {"client": {"badge": "READS OK", "bk": "ok"}}}, {"title": "Every calculation returns 500", "text": "Publishing CalculationPerformed needs the NAT gateway, so the API answers 500. Internal-error mails are lost too, logs wait on disk, and Session Manager and deployments stop.", "flow": ["c-alb", "alb-b", "!b-nat"], "nodes": {"client": {"badge": "CALC 500", "bk": "bad"}}}, {"title": "Alarms mail the support address", "text": "target-5xx counts the 500 answers and logs-silent fires when the API log stops arriving. Alarms and the topic are regional services, so the mail is still sent.", "flow": ["cw-sns"], "alarm": ["cw"]}, {"title": "Default recovery: wait for AZ a", "text": "When AZ a returns, the NAT gateway and its route work again without any action. Whether Auto Scaling launches a replacement for the lost instance in AZ b meanwhile is not described in the design.", "pulse": ["natA", "ec2a"]}, {"title": "Optional: a temporary NAT gateway in AZ b", "text": "Only with the owner's authorization, an operator creates a NAT gateway in public subnet b and points the private route table at it. This is a manual change outside the stack.", "nodes": {"natB": {"mode": "normal"}, "operator": {"badge": "MANUAL", "bk": "warn"}}, "flow": ["op-natB"], "edges": {"op-natB": "on"}}, {"title": "Calculations work again", "text": "Traffic from AZ b leaves through the temporary gateway (cross-AZ data costs cents). Afterwards the operator puts the route back on the foundation root's NAT gateway and removes the temporary one, to clear the drift.", "edges": {"b-nat": "off", "b-natB": "on", "natB-evb": "on"}, "flow": ["b-natB", "natB-evb"], "nodes": {"client": {"badge": "OK", "bk": "ok"}}}]},
+  {"id": "deploy", "tab": "7. Deployment", "start": "deploy", "desc": "A normal deployment of one environment: the workflow builds, reviews and executes the two roots in order, and CloudFormation rolls the instances one at a time. Built in the repository, not run against AWS yet.", "steps": [{"title": "A workflow run starts", "text": "A push to develop (main for prod) deploys when DEPLOY_ON_PUSH is true, or an operator runs the workflow by hand; the ci job goes first. After an offline build of both roots, the job assumes the deploy role through OIDC and runs read-only front checks. A dev run does not start between 21:50 and 22:10 (America/Panama).", "flow": ["wf-cfn"], "pulse": ["workflow"]}, {"title": "The bundle is built and uploaded", "text": "The instance bundle is built on the runner with arm64 wheels and uploaded as <repo>/<env>/<commit>.tar.gz with its SHA-256; an existing object is never overwritten. In dev, when the foundation root already exists, the NAT switch is then turned on.", "flow": ["wf-s3"], "pulse": ["s3"]}, {"title": "Foundation root: change set, guard, execute", "text": "The script creates a change set for the foundation root and its nested stacks, checks the nested templates and refuses removals or replacements. An empty change set is skipped. In prod it then sets the stack policies and reads them back.", "flow": ["wf-cfn"], "nodes": {"cfn": {"badge": "FOUNDATION", "bk": "info"}}}, {"title": "App root: outputs become parameters", "text": "The script reads the foundation outputs, masks them and passes them to the app root change set as typed parameters, with the new bundle key and SHA-256. The same guard runs before it is executed.", "flow": ["wf-cfn"], "nodes": {"cfn": {"badge": "APP ROOT", "bk": "info"}}}, {"title": "The rolling update adds an instance first", "text": "CloudFormation replaces one instance at a time and keeps at least the minimum in service (dev 1, prod 2). Because capacity equals the minimum, a temporary extra instance is launched first, so the maximum must be larger than the minimum.", "flow": ["cfn-asg", "asg-c"], "nodes": {"ec2c": {"mode": "normal", "badge": "BOOTING", "bk": "info", "sub": "new version"}}, "edges": {"asg-c": "on"}}, {"title": "The new version installs itself", "text": "The bootstrap downloads the bundle through the S3 gateway endpoint, checks its SHA-256 and starts the services. A mismatch stops the boot and signals failure.", "flow": ["c-vpce", "vpce-s3", "~vpce-s3", "~c-vpce"], "edges": {"c-vpce": "on"}}, {"title": "Signal only when the load balancer agrees", "text": "After the local check, the bootstrap polls the target health every 10 s, up to 240 s, and sends the success signal only when the target is healthy. Each batch may wait up to 15 minutes.", "flow": ["alb-c", "c-cfn"], "nodes": {"ec2c": {"badge": "HEALTHY", "bk": "ok"}}, "edges": {"alb-c": "on", "c-cfn": "on"}}, {"title": "Old instances drain and leave", "text": "Auto Scaling terminates an old instance: the target drains for 30 s and the worker completes the 90 s lifecycle hook. The same cycle repeats until every instance runs the new version; the rollout is designed to return no 5xx.", "flow": ["asg-a", "asg-b"], "nodes": {"ec2a": {"mode": "standby", "badge": "TERMINATED", "bk": "idle"}}, "edges": {"alb-a": "idle"}}, {"title": "Smoke test, then the dev rehearsal", "text": "Against the load balancer, health must answer 200 and both add routes without a token 401. A dev deploy then rehearses the prod stack policies and restores allow-all; prod is refused until the owner records that rehearsal as passed.", "flow": ["wf-alb"], "edges": {"wf-alb": "on", "alb-b": "on", "alb-a": "on"}, "nodes": {"cfn": {"badge": "COMPLETE", "bk": "ok"}, "ec2a": {"mode": "normal", "badge": "REPLACED", "bk": "ok"}}}]},
+  {"id": "review", "tab": "8. Review only", "start": "review", "desc": "What a review-only run does: the change sets are created, checked and deleted; nothing is executed. Not run against AWS yet.", "steps": [{"title": "A manual run in review-only mode", "text": "Deploy DEV is run by hand with mode review-only or evidence; the workflow refuses these modes for prod. The ci job, the offline build and the front checks run as in a deployment.", "flow": ["wf-cfn"], "pulse": ["workflow"]}, {"title": "Templates are packaged, the bundle stays local", "text": "The packaged templates go to the artifacts bucket so CloudFormation can read them. The instance bundle is built when the app change set can be prepared, but it is not uploaded.", "flow": ["wf-s3"], "pulse": ["s3"], "labels": {"wf-s3": "templates"}}, {"title": "Foundation change set, then delete", "text": "The change set of the foundation root is created, its nested templates are checked, the guard reads it and it is deleted. On a first create the empty root left behind is deleted too.", "flow": ["wf-cfn"], "nodes": {"cfn": {"badge": "REVIEWED", "bk": "info"}}}, {"title": "App change set, only with a foundation", "text": "The app change set needs the outputs of an existing foundation root. Without one, the run says that it cannot be built yet and reviews only the foundation.", "flow": ["wf-cfn"]}, {"title": "Nothing is executed", "text": "No NAT step, no bundle upload, no smoke test. The run summary lists action, logical id, type and replacement of each change without identifiers; evidence adds one count line per root. A root in ROLLBACK_COMPLETE is refused, because a review deletes nothing.", "nodes": {"cfn": {"badge": "UNCHANGED", "bk": "ok"}}, "pulse": ["workflow"]}]},
+  {"id": "rollback", "tab": "9. Failed update", "start": "rollback", "desc": "A new version that never becomes healthy is rolled back by CloudFormation on its own; only the app root is involved.", "steps": [{"title": "The new version does not become healthy", "text": "The rolling update launches the extra instance, but its target never passes the health check, for example because the bundle is broken.", "nodes": {"cfn": {"badge": "UPDATING", "bk": "info"}, "ec2c": {"mode": "down", "badge": "UNHEALTHY", "bk": "bad", "sub": "new version"}}, "flow": ["wf-cfn", "cfn-asg", "asg-c", "!alb-c"], "edges": {"asg-c": "on", "alb-c": "on"}}, {"title": "Clients still use the old version", "text": "The old instances stay in service because the update keeps the minimum running. Users see no change.", "flow": ["c-alb", ["alb-a", "alb-b"]]}, {"title": "No success signal", "text": "The bootstrap sends a failure signal after 240 s without a healthy target, or no signal arrives within the 15-minute pause. Either way CloudFormation counts the batch as failed.", "nodes": {"cfn": {"badge": "FAILED", "bk": "bad"}}, "flow": ["!c-cfn"], "edges": {"c-cfn": "on"}}, {"title": "CloudFormation rolls back", "text": "The app root returns to the previous launch template version and the extra instance is removed; the foundation root is not touched by this rollback. The previous bundle is used again as long as its object still exists in the bucket.", "nodes": {"cfn": {"badge": "ROLLING BACK", "bk": "warn"}, "ec2c": {"mode": "standby", "badge": "REMOVED", "bk": "idle"}}, "edges": {"alb-c": "off"}, "flow": ["cfn-asg", "asg-c"]}, {"title": "The failed deployment is mailed", "text": "The deploy-failed rule on the default bus matches a rollback status of the app root or its nested stack and mails the alerts topic. The workflow job fails as well.", "flow": ["cfn-defbus", "defbus-sns"], "pulse": ["sns"], "nodes": {"cfn": {"badge": "ROLLED BACK", "bk": "warn"}}}, {"title": "A stuck rollback needs the runbook", "text": "UPDATE_ROLLBACK_COMPLETE can be deployed again. If the rollback itself fails (UPDATE_ROLLBACK_FAILED), the next run stops with the status and never deletes anything by itself; an operator must continue the rollback.", "pulse": ["workflow", "cfn"]}]},
+  {"id": "firstfail", "tab": "10. First create fails", "start": "firstfail", "desc": "The first deployment of an environment fails while creating the app root, and how the next run recovers. Not exercised in AWS yet.", "steps": [{"title": "First run: the roots are created", "text": "Neither root exists, so both change sets are of type CREATE, after a check that the reserved parameter and key alias names are free. In dev the custom resource of the network turns the NAT gateway on while the foundation is created.", "flow": ["wf-cfn", "lambda-nat"], "edges": {"lambda-nat": "on"}, "nodes": {"natA": {"badge": "ON", "bk": "ok"}, "cfn": {"badge": "CREATING", "bk": "info"}, "alb": {"badge": "", "bk": "idle"}, "ec2a": {"mode": "hidden"}}}, {"title": "An instance never signals", "text": "The app root is being created and the Auto Scaling group waits for one signal per minimum instance. The new instance does not become healthy, for example because the bundle is broken.", "flow": ["cfn-asg", "asg-a"], "edges": {"cfn-asg": "on", "asg-a": "on"}, "nodes": {"ec2a": {"mode": "down", "badge": "UNHEALTHY", "bk": "bad"}}}, {"title": "The app root ends in ROLLBACK_COMPLETE", "text": "CloudFormation removes what the app root had created; the foundation root stays complete. The workflow job fails.", "flow": ["cfn-asg"], "nodes": {"cfn": {"badge": "ROLLBACK_COMPLETE", "bk": "bad"}, "ec2a": {"mode": "hidden"}, "alb": {"mode": "hidden"}, "asg": {"mode": "hidden"}}, "edges": {"asg-a": "off", "cfn-asg": "off"}}, {"title": "The next run deletes and creates it again", "text": "After the cause is fixed, the deploy turns the dev NAT on, finds no change in the foundation root, deletes the app root in ROLLBACK_COMPLETE and creates it again. The same rule covers a foundation root in that status.", "flow": ["wf-cfn"], "nodes": {"cfn": {"badge": "CREATE AGAIN", "bk": "info"}, "asg": {"mode": "normal"}, "alb": {"mode": "normal"}, "ec2a": {"mode": "normal", "badge": "BOOTING", "bk": "info"}}, "edges": {"cfn-asg": "on"}}, {"title": "States that stop the run", "text": "A root that is still IN_PROGRESS or ended in FAILED stops the run with its status; nothing is deleted. An empty REVIEW_IN_PROGRESS shell from an earlier attempt counts as not existing.", "pulse": ["cfn", "workflow"], "nodes": {"cfn": {"badge": "STOP", "bk": "warn"}}}]},
+  {"id": "destroy", "tab": "11. Destroy dev", "start": "destroy", "desc": "Manual teardown of dev: plan by default, destroy only with the repository name typed. Prod has no destroy workflow. Not run against AWS yet.", "steps": [{"title": "Plan is the default and changes nothing", "text": "Destroy DEV is run by hand from develop. In mode plan the script lists both roots, their nested stacks and resources, the log buckets it would empty and the live NAT gateways.", "flow": ["wf-cfn"], "pulse": ["workflow"], "nodes": {"cfn": {"badge": "PLAN", "bk": "info"}}}, {"title": "Destroy needs a typed confirmation", "text": "Mode destroy is accepted only when the confirm input holds the repository name. The front checks verify the account before anything is touched.", "pulse": ["workflow"], "nodes": {"cfn": {"badge": "CONFIRMED", "bk": "warn"}}}, {"title": "The NAT gateway is switched off first", "text": "The script invokes the switch with off and waits until no NAT gateway of the VPC is live, so the Elastic IP is free before the deletion starts.", "flow": ["wf-lambda", "lambda-nat"], "edges": {"wf-lambda": "on", "lambda-nat": "on"}, "nodes": {"natA": {"mode": "down", "badge": "OFF", "bk": "bad"}}}, {"title": "The log buckets are emptied", "text": "Every object version and delete marker of the load balancer log buckets is removed, because a bucket with objects cannot be deleted.", "pulse": ["alb"]}, {"title": "The app root is deleted", "text": "Instances, load balancer, logs, alarms and the published DNS parameters go with it.", "flow": ["wf-cfn", "cfn-asg"], "edges": {"cfn-asg": "on"}, "nodes": {"cfn": {"badge": "DELETE APP", "bk": "warn"}, "alb": {"mode": "hidden"}, "ec2a": {"mode": "hidden"}, "ec2b": {"mode": "hidden"}, "asg": {"mode": "hidden"}}}, {"title": "Then the foundation root", "text": "It is refused while the app root still exists. The table, queues, bus, VPC and switch are deleted; the dev key stays in pending deletion.", "flow": ["wf-cfn"], "edges": {"cfn-asg": "off", "lambda-nat": "off", "wf-lambda": "off"}, "nodes": {"cfn": {"badge": "DELETE FOUNDATION", "bk": "warn"}, "natA": {"mode": "hidden"}, "lambda": {"mode": "hidden"}, "ddb": {"mode": "hidden"}, "sqs": {"mode": "hidden"}, "evb": {"mode": "hidden"}}}, {"title": "A read-only leftover check", "text": "post_destroy_check looks for NAT gateways, Elastic IPs, tagged resources and the reserved names, with retries. A key in pending deletion is labelled, not counted.", "flow": ["wf-cfn"], "nodes": {"cfn": {"badge": "VERIFIED", "bk": "ok"}}}, {"title": "If a deletion fails", "text": "A root that ends in DELETE_FAILED is reported with the nested stack path, logical id, type and reason, without identifiers. After the cause is fixed, a second run continues from there.", "pulse": ["workflow", "cfn"], "nodes": {"cfn": {"badge": "DELETE_FAILED", "bk": "bad"}}}]},
+  {"id": "night", "tab": "12. Dev night switch", "start": "night", "desc": "Dev only: the NAT gateway is removed every night from 22:00 to 08:00 (America/Panama) to save cost; the dev outage at night is accepted.", "steps": [{"title": "22:00: the schedule switches off", "text": "EventBridge Scheduler invokes the NAT switch function with the action off (asynchronous, 2 retries, DLQ). Prod keeps its NAT gateway all the time.", "flow": ["sched-lambda"]}, {"title": "The NAT gateway is removed", "text": "The function deletes the default route and then the NAT gateway; the Elastic IP stays allocated. It skips and logs while a stack operation is in progress, so a deployment that crosses 22:00 is not cut.", "nodes": {"natA": {"mode": "down", "badge": "OFF", "bk": "bad"}}, "edges": {"a-nat": "idle", "nat-evb": "idle"}, "flow": ["lambda-nat"]}, {"title": "Outbound-dependent alarms are muted", "text": "A mute rule silences logs-silent, worker-heartbeat, worker-failed, notifier-failed and target-5xx from 22:00 to 08:20. unhealthy-hosts, healthy-below-min, elb-5xx and the switch alarms are never muted.", "nodes": {"cw": {"badge": "MUTED", "bk": "idle"}}, "pulse": ["cw"]}, {"title": "At night: reads work, calculations fail", "text": "Health and history reads still answer through the DynamoDB gateway endpoint. Calculations return 500 because the event bus is unreachable, error mails are lost and logs wait on disk.", "nodes": {"client": {"badge": "CALC 500", "bk": "bad"}}, "flow": ["c-alb", "alb-a", "a-vpce", "vpce-ddb", "~vpce-ddb", "~a-vpce", "!a-nat"]}, {"title": "08:00: the schedule switches on", "text": "The function finds or creates the NAT gateway with the stack's Elastic IP and the mandatory tags, waits until it is available, then creates or replaces the default route. Every action is idempotent, so retries converge.", "nodes": {"natA": {"mode": "normal", "badge": "ON", "bk": "ok"}}, "edges": {"a-nat": "on", "nat-evb": "on"}, "flow": ["sched-lambda", "lambda-nat"]}, {"title": "Calculations work again", "text": "Events reach the bus again through the NAT gateway. The mute window ends at 08:20.", "nodes": {"client": {"badge": "200", "bk": "ok"}}, "flow": ["c-alb", "alb-a", "a-nat", "nat-evb"]}, {"title": "08:15: the check catches a missed start", "text": "If the gateway is not available or the route is not active, the check action runs on again and then fails on purpose. The unmuted natswitch-errors alarm mails, so a missed 08:00 run is not hidden by the night mute.", "nodes": {"cw": {"badge": "", "bk": "idle"}}, "flow": ["sched-lambda", "cw-sns"], "alarm": ["cw"]}]},
+  {"id": "stacks", "tab": "13. Stacks", "start": "stacks", "desc": "What each environment would run and under which name (built, not deployed yet): two root CloudFormation stacks, foundation then app, with their nested stacks; a stack is the unit. The resources of each are in the table under the diagram.", "steps": [{"title": "Foundation root, deployed first", "text": "stk-useast2-oecalc-instance-foundation-<env> holds the parts that rarely change. It takes the support address and the artifacts bucket name at deploy time and nests two stacks.", "edges": {"base-fnd": "on"}, "nodes": {"stkFnd": {"mode": "normal"}, "xBase": {"mode": "normal"}}}, {"title": "DataStack, then NetworkStack", "text": "DataStack creates the key, table, bus, queues and alerts topic. NetworkStack is created after it, because it receives KeyArn for the prod flow log group.", "flow": ["root-data", "data-net", "root-net"], "edges": {"root-data": "on", "data-net": "on", "root-net": "on"}, "nodes": {"stkData": {"mode": "normal"}, "stkNet": {"mode": "normal"}}}, {"title": "App root, deployed second", "text": "stk-useast2-oecalc-instance-app-<env> receives the foundation outputs as typed parameters that the deploy script reads. There are no exports and no Fn::ImportValue.", "flow": ["fnd-app"], "edges": {"fnd-app": "on"}, "nodes": {"stkApprt": {"mode": "normal"}}}, {"title": "AppStack, the running part", "text": "Security groups, instance role, launch template, Auto Scaling group, load balancer, logs, Session Manager document and log group, alarms and failure rules.", "flow": ["app-nest"], "edges": {"app-nest": "on"}, "nodes": {"stkApp": {"mode": "normal"}}}, {"title": "Values from and to other repositories", "text": "The add-ons give the artifacts bucket, the accounts baseline the role boundary, shared-resources the certificate and webpage the Cognito ids. AppStack publishes two SSM parameters that shared-resources reads for the DNS alias.", "flow": [["shared-app", "base-app", "web-app"], "app-shared"], "edges": {"shared-app": "on", "base-app": "on", "web-app": "on", "app-shared": "on"}, "nodes": {"xShared": {"mode": "normal"}, "xWeb": {"mode": "normal"}}}, {"title": "Prod protection of the data", "text": "In prod a stack policy on the foundation root and on DataStack denies replacing or deleting DataStack, the history table, the key and the backup vault through an update. There is no termination protection.", "pulse": ["stkFnd", "stkData"], "nodes": {"stkData": {"badge": "PROD POLICY", "bk": "warn"}}}, {"title": "Order of creation and deletion", "text": "Creation: foundation (data, then network), then app. Deletion runs the other way: app root first, then foundation root, which is refused while the app root exists.", "pulse": ["stkApprt", "stkFnd"], "nodes": {"stkData": {"badge": "CFN", "bk": "info"}}}, {"title": "Two roots per environment", "text": "The table lists 107 resources: 2 nested stacks in the foundation root with 23 and 32 resources, and 1 in the app root with 49, counting prod-only and dev-only ones. In an account, aws cloudformation list-stack-resources lists one stack (read-only).", "pulse": ["stkFnd", "stkApprt"]}]}
 ];
 
 // STACKS: the "Stacks and resources" table under the diagram, one row per resource of each template under
 // aws/cloudformation/templates (network 32, data 23, app 47: 102 in total). name uses <env>, replaced by the
 // environment picked in META.envs; omitted when CloudFormation or the service generates it; <account-id> stays a
 // placeholder. node is where the resource is drawn or represented in scenes 1-9; rows without node or zone are
-// marked "not drawn". The planned root stack (ADR 0008) has no template, so it has no rows.
+// marked "not drawn". Root stacks list only their nested stacks; the resources are in the nested entries.
 // No official icon exists for security groups, target groups, listeners, launch templates, the event archive or
 // custom resources: the network ACL, Elastic Load Balancing, EC2 AMI, EventBridge event and Lambda function icons
 // are used instead.
 const STACKS = [
   {
-    "id": "network",
-    "title": "network",
+    "id": "foundation",
+    "title": "foundation root",
     "tool": "SAM",
     "icon": "cloudformation-stack",
-    "name": "stk-useast2-oecalc-instance-network-<env>",
+    "name": "stk-useast2-oecalc-instance-foundation-<env>",
+    "node": "stkFnd",
+    "scene": "stacks",
+    "desc": "Template templates/root-foundation.yaml. Deployed first, deleted last.",
+    "resources": [
+      {
+        "group": "Nested stacks",
+        "icon": "cloudformation-stack",
+        "logical": "DataStack",
+        "type": "AWS::CloudFormation::Stack",
+        "desc": "Nested templates/nested/data.yaml, created first.",
+        "node": "stkData"
+      },
+      {
+        "group": "Nested stacks",
+        "icon": "cloudformation-stack",
+        "logical": "NetworkStack",
+        "type": "AWS::CloudFormation::Stack",
+        "desc": "Nested templates/nested/network.yaml, created after DataStack (receives KeyArn).",
+        "node": "stkNet"
+      }
+    ]
+  },
+  {
+    "id": "data",
+    "title": "DataStack (nested)",
+    "tool": "CFN",
+    "icon": "cloudformation-stack",
+    "name": "stk-useast2-oecalc-instance-foundation-<env>-DataStack-<generated>",
+    "node": "stkData",
+    "scene": "stacks",
+    "desc": "Template templates/nested/data.yaml: key, history table, event bus and rules, queues, alerts topic and prod backups.",
+    "resources": [
+      {
+        "group": "KMS",
+        "icon": "key-management-service",
+        "logical": "KeyProd",
+        "type": "AWS::KMS::Key",
+        "name": "kms-useast2-oecalc-instance-<env>",
+        "desc": "Prod only: customer managed key of the table, queues, topic, backup vault and log groups; kept when the stack is deleted."
+      },
+      {
+        "group": "KMS",
+        "icon": "key-management-service",
+        "logical": "KeyDev",
+        "type": "AWS::KMS::Key",
+        "name": "kms-useast2-oecalc-instance-<env>",
+        "desc": "Dev only: the same key, deleted with the stack."
+      },
+      {
+        "group": "KMS",
+        "icon": "key-management-service",
+        "logical": "KeyAlias",
+        "type": "AWS::KMS::Alias",
+        "name": "alias/kms-useast2-oecalc-instance-<env>",
+        "desc": "Readable name of the key."
+      },
+      {
+        "group": "DynamoDB",
+        "icon": "dynamodb-table",
+        "logical": "HistoryTable",
+        "type": "AWS::DynamoDB::Table",
+        "name": "tb-useast2-oecalc-instance-history-<env>",
+        "desc": "Calculation history written by the worker, on-demand, encrypted with the key.",
+        "node": "ddb",
+        "scene": "calc"
+      },
+      {
+        "group": "AWS Backup (prod only)",
+        "icon": "identity-access-management-role",
+        "logical": "BackupRole",
+        "type": "AWS::IAM::Role",
+        "name": "iamr-useast2-oecalc-instance-backup-<env>",
+        "desc": "Prod only: lets AWS Backup protect the history table.",
+        "node": "ddb",
+        "scene": "az"
+      },
+      {
+        "group": "AWS Backup (prod only)",
+        "icon": "backup-vault",
+        "logical": "BackupVault",
+        "type": "AWS::Backup::BackupVault",
+        "name": "bkv-useast2-oecalc-instance-<env>",
+        "desc": "Prod only: vault of the table backups, encrypted with the key and kept when the stack is deleted.",
+        "node": "ddb",
+        "scene": "az"
+      },
+      {
+        "group": "AWS Backup (prod only)",
+        "icon": "backup-plan",
+        "logical": "BackupPlan",
+        "type": "AWS::Backup::BackupPlan",
+        "name": "bkp-useast2-oecalc-instance-<env>",
+        "desc": "Prod only: daily backup at 05:00 UTC, kept 35 days.",
+        "node": "ddb",
+        "scene": "az"
+      },
+      {
+        "group": "AWS Backup (prod only)",
+        "icon": "backup",
+        "logical": "BackupSelection",
+        "type": "AWS::Backup::BackupSelection",
+        "name": "bks-useast2-oecalc-instance-history-<env>",
+        "desc": "Prod only: puts the history table in the backup plan.",
+        "node": "ddb",
+        "scene": "az"
+      },
+      {
+        "group": "EventBridge",
+        "icon": "eventbridge-custom-event-bus",
+        "logical": "EventBus",
+        "type": "AWS::Events::EventBus",
+        "name": "evb-useast2-oecalc-instance-<env>",
+        "desc": "Custom bus where the API puts calculation and internal error events.",
+        "node": "evb",
+        "scene": "calc"
+      },
+      {
+        "group": "EventBridge",
+        "icon": "eventbridge-custom-event-bus",
+        "logical": "EventBusPolicy",
+        "type": "AWS::Events::EventBusPolicy",
+        "desc": "Lets only this account put events on the bus.",
+        "node": "evb",
+        "scene": "calc"
+      },
+      {
+        "group": "EventBridge",
+        "icon": "eventbridge-event",
+        "logical": "EventArchive",
+        "type": "AWS::Events::Archive",
+        "name": "evba-useast2-oecalc-instance-<env>",
+        "desc": "Keeps calculation events for replay after an incident.",
+        "node": "evb",
+        "scene": "calc"
+      },
+      {
+        "group": "EventBridge",
+        "icon": "eventbridge-rule",
+        "logical": "CalculationPerformedRule",
+        "type": "AWS::Events::Rule",
+        "name": "evr-useast2-oecalc-instance-calc-performed-<env>",
+        "desc": "Sends CalculationPerformed events to the history queue.",
+        "node": "evb",
+        "scene": "calc"
+      },
+      {
+        "group": "EventBridge",
+        "icon": "eventbridge-rule",
+        "logical": "InternalErrorsRule",
+        "type": "AWS::Events::Rule",
+        "name": "evr-useast2-oecalc-instance-internal-errors-<env>",
+        "desc": "Sends InternalErrorOccurred events to the alerts topic.",
+        "node": "evb",
+        "scene": "errors"
+      },
+      {
+        "group": "EventBridge",
+        "icon": "eventbridge-rule",
+        "logical": "BackupJobFailedRule",
+        "type": "AWS::Events::Rule",
+        "name": "evr-useast2-oecalc-instance-backup-failed-<env>",
+        "desc": "Prod only: rule on the default bus that mails failed, aborted or expired backup, copy and restore jobs to the alerts topic.",
+        "node": "defbus"
+      },
+      {
+        "group": "SQS",
+        "icon": "sqs-queue",
+        "logical": "HistoryDlq",
+        "type": "AWS::SQS::Queue",
+        "name": "sqs-useast2-oecalc-instance-history-dlq-<env>",
+        "desc": "History messages that failed three receives.",
+        "node": "dlq",
+        "scene": "dlq"
+      },
+      {
+        "group": "SQS",
+        "icon": "sqs-queue",
+        "logical": "EventsDlq",
+        "type": "AWS::SQS::Queue",
+        "name": "sqs-useast2-oecalc-instance-events-dlq-<env>",
+        "desc": "Events that no rule could deliver to its target.",
+        "node": "evb",
+        "scene": "calc"
+      },
+      {
+        "group": "SQS",
+        "icon": "sqs-queue",
+        "logical": "HistoryQueue",
+        "type": "AWS::SQS::Queue",
+        "name": "sqs-useast2-oecalc-instance-history-<env>",
+        "desc": "Worker input: one message per calculation.",
+        "node": "sqs",
+        "scene": "calc"
+      },
+      {
+        "group": "SQS",
+        "icon": "sqs-queue",
+        "logical": "HistoryQueuePolicy",
+        "type": "AWS::SQS::QueuePolicy",
+        "desc": "TLS only; the calculation rule may send.",
+        "node": "sqs",
+        "scene": "calc"
+      },
+      {
+        "group": "SQS",
+        "icon": "sqs-queue",
+        "logical": "HistoryDlqPolicy",
+        "type": "AWS::SQS::QueuePolicy",
+        "desc": "TLS only on the history dead-letter queue.",
+        "node": "dlq",
+        "scene": "dlq"
+      },
+      {
+        "group": "SQS",
+        "icon": "sqs-queue",
+        "logical": "EventsDlqPolicy",
+        "type": "AWS::SQS::QueuePolicy",
+        "desc": "TLS only; the event rules may send to the events dead-letter queue.",
+        "node": "evb",
+        "scene": "calc"
+      },
+      {
+        "group": "SNS",
+        "icon": "sns-topic",
+        "logical": "AlertsTopic",
+        "type": "AWS::SNS::Topic",
+        "name": "sns-useast2-oecalc-instance-alerts-<env>",
+        "desc": "Receives every alarm, internal error, failed launch and failed deployment.",
+        "node": "sns",
+        "scene": "errors"
+      },
+      {
+        "group": "SNS",
+        "icon": "sns-topic",
+        "logical": "AlertsTopicPolicy",
+        "type": "AWS::SNS::TopicPolicy",
+        "desc": "TLS only; the alarms and rules of this backend may publish.",
+        "node": "sns",
+        "scene": "errors"
+      },
+      {
+        "group": "SNS",
+        "icon": "sns-email-notification",
+        "logical": "AlertsEmailSubscription",
+        "type": "AWS::SNS::Subscription",
+        "desc": "Mails the support address, given at deploy time and kept out of the repository.",
+        "node": "sns",
+        "scene": "errors"
+      }
+    ]
+  },
+  {
+    "id": "network",
+    "title": "NetworkStack (nested)",
+    "tool": "SAM",
+    "icon": "cloudformation-stack",
+    "name": "stk-useast2-oecalc-instance-foundation-<env>-NetworkStack-<generated>",
     "node": "stkNet",
     "scene": "stacks",
-    "desc": "Template aws/cloudformation/templates/network.yaml (SAM transform), samconfig section <env>-us-east-2-network. VPC, subnets, routes, gateway endpoints, Elastic IP, prod NAT gateway and flow logs, and the dev NAT switch. Deploys before App, which imports 10 of its 12 exports.",
+    "desc": "Template templates/nested/network.yaml (SAM transform): VPC, subnets, routes, gateway endpoints, Elastic IP, prod NAT gateway and flow logs, and the dev NAT switch.",
     "resources": [
       {
         "group": "VPC",
@@ -598,7 +864,7 @@ const STACKS = [
         "logical": "FlowLogGroup",
         "type": "AWS::Logs::LogGroup",
         "name": "lg-useast2-oecalc-instance-flowlogs-<env>",
-        "desc": "Prod only: VPC flow log records, kept 90 days."
+        "desc": "Prod only: VPC flow log records, kept 90 days, encrypted with the data key."
       },
       {
         "group": "Flow logs",
@@ -717,243 +983,34 @@ const STACKS = [
     ]
   },
   {
-    "id": "data",
-    "title": "data",
-    "tool": "CFN",
+    "id": "approot",
+    "title": "app root",
+    "tool": "SAM",
     "icon": "cloudformation-stack",
-    "name": "stk-useast2-oecalc-instance-data-<env>",
-    "node": "stkData",
+    "name": "stk-useast2-oecalc-instance-app-<env>",
+    "node": "stkApprt",
     "scene": "stacks",
-    "desc": "Template aws/cloudformation/templates/data.yaml (plain CloudFormation, deployed with sam deploy), samconfig section <env>-us-east-2-data. Key, history table, event bus and rules, queues, alerts topic and prod backups. Imports nothing from Network; deploys after it and before App, which imports 11 of its 12 exports.",
+    "desc": "Template templates/root-app.yaml. Deployed after the foundation root with its outputs as parameters; deleted first.",
     "resources": [
       {
-        "group": "KMS",
-        "icon": "key-management-service",
-        "logical": "KeyProd",
-        "type": "AWS::KMS::Key",
-        "name": "kms-useast2-oecalc-instance-<env>",
-        "desc": "Prod only: customer managed key of the table, queues, topic, backup vault and log groups; kept when the stack is deleted."
-      },
-      {
-        "group": "KMS",
-        "icon": "key-management-service",
-        "logical": "KeyDev",
-        "type": "AWS::KMS::Key",
-        "name": "kms-useast2-oecalc-instance-<env>",
-        "desc": "Dev only: the same key, deleted with the stack."
-      },
-      {
-        "group": "KMS",
-        "icon": "key-management-service",
-        "logical": "KeyAlias",
-        "type": "AWS::KMS::Alias",
-        "name": "alias/kms-useast2-oecalc-instance-<env>",
-        "desc": "Readable name of the key."
-      },
-      {
-        "group": "DynamoDB",
-        "icon": "dynamodb-table",
-        "logical": "HistoryTable",
-        "type": "AWS::DynamoDB::Table",
-        "name": "tb-useast2-oecalc-instance-history-<env>",
-        "desc": "Calculation history written by the worker, on-demand, encrypted with the key.",
-        "node": "ddb",
-        "scene": "calc"
-      },
-      {
-        "group": "AWS Backup (prod only)",
-        "icon": "identity-access-management-role",
-        "logical": "BackupRole",
-        "type": "AWS::IAM::Role",
-        "name": "iamr-useast2-oecalc-instance-backup-<env>",
-        "desc": "Prod only: lets AWS Backup protect the history table.",
-        "node": "ddb",
-        "scene": "az"
-      },
-      {
-        "group": "AWS Backup (prod only)",
-        "icon": "backup-vault",
-        "logical": "BackupVault",
-        "type": "AWS::Backup::BackupVault",
-        "name": "bkv-useast2-oecalc-instance-<env>",
-        "desc": "Prod only: vault of the table backups, encrypted with the key and kept when the stack is deleted.",
-        "node": "ddb",
-        "scene": "az"
-      },
-      {
-        "group": "AWS Backup (prod only)",
-        "icon": "backup-plan",
-        "logical": "BackupPlan",
-        "type": "AWS::Backup::BackupPlan",
-        "name": "bkp-useast2-oecalc-instance-<env>",
-        "desc": "Prod only: daily backup at 05:00 UTC, kept 35 days.",
-        "node": "ddb",
-        "scene": "az"
-      },
-      {
-        "group": "AWS Backup (prod only)",
-        "icon": "backup",
-        "logical": "BackupSelection",
-        "type": "AWS::Backup::BackupSelection",
-        "name": "bks-useast2-oecalc-instance-history-<env>",
-        "desc": "Prod only: puts the history table in the backup plan.",
-        "node": "ddb",
-        "scene": "az"
-      },
-      {
-        "group": "EventBridge",
-        "icon": "eventbridge-custom-event-bus",
-        "logical": "EventBus",
-        "type": "AWS::Events::EventBus",
-        "name": "evb-useast2-oecalc-instance-<env>",
-        "desc": "Custom bus where the API puts calculation and internal error events.",
-        "node": "evb",
-        "scene": "calc"
-      },
-      {
-        "group": "EventBridge",
-        "icon": "eventbridge-custom-event-bus",
-        "logical": "EventBusPolicy",
-        "type": "AWS::Events::EventBusPolicy",
-        "desc": "Lets only this account put events on the bus.",
-        "node": "evb",
-        "scene": "calc"
-      },
-      {
-        "group": "EventBridge",
-        "icon": "eventbridge-event",
-        "logical": "EventArchive",
-        "type": "AWS::Events::Archive",
-        "name": "evba-useast2-oecalc-instance-<env>",
-        "desc": "Keeps calculation events for replay after an incident.",
-        "node": "evb",
-        "scene": "calc"
-      },
-      {
-        "group": "EventBridge",
-        "icon": "eventbridge-rule",
-        "logical": "CalculationPerformedRule",
-        "type": "AWS::Events::Rule",
-        "name": "evr-useast2-oecalc-instance-calc-performed-<env>",
-        "desc": "Sends CalculationPerformed events to the history queue.",
-        "node": "evb",
-        "scene": "calc"
-      },
-      {
-        "group": "EventBridge",
-        "icon": "eventbridge-rule",
-        "logical": "InternalErrorsRule",
-        "type": "AWS::Events::Rule",
-        "name": "evr-useast2-oecalc-instance-internal-errors-<env>",
-        "desc": "Sends InternalErrorOccurred events to the alerts topic.",
-        "node": "evb",
-        "scene": "errors"
-      },
-      {
-        "group": "EventBridge",
-        "icon": "eventbridge-rule",
-        "logical": "BackupJobFailedRule",
-        "type": "AWS::Events::Rule",
-        "name": "evr-useast2-oecalc-instance-backup-failed-<env>",
-        "desc": "Prod only: rule on the default bus that mails failed, aborted or expired backup jobs to the alerts topic.",
-        "node": "defbus"
-      },
-      {
-        "group": "SQS",
-        "icon": "sqs-queue",
-        "logical": "HistoryDlq",
-        "type": "AWS::SQS::Queue",
-        "name": "sqs-useast2-oecalc-instance-history-dlq-<env>",
-        "desc": "History messages that failed three receives.",
-        "node": "dlq",
-        "scene": "dlq"
-      },
-      {
-        "group": "SQS",
-        "icon": "sqs-queue",
-        "logical": "EventsDlq",
-        "type": "AWS::SQS::Queue",
-        "name": "sqs-useast2-oecalc-instance-events-dlq-<env>",
-        "desc": "Events that no rule could deliver to its target.",
-        "node": "evb",
-        "scene": "calc"
-      },
-      {
-        "group": "SQS",
-        "icon": "sqs-queue",
-        "logical": "HistoryQueue",
-        "type": "AWS::SQS::Queue",
-        "name": "sqs-useast2-oecalc-instance-history-<env>",
-        "desc": "Worker input: one message per calculation.",
-        "node": "sqs",
-        "scene": "calc"
-      },
-      {
-        "group": "SQS",
-        "icon": "sqs-queue",
-        "logical": "HistoryQueuePolicy",
-        "type": "AWS::SQS::QueuePolicy",
-        "desc": "TLS only; the calculation rule may send.",
-        "node": "sqs",
-        "scene": "calc"
-      },
-      {
-        "group": "SQS",
-        "icon": "sqs-queue",
-        "logical": "HistoryDlqPolicy",
-        "type": "AWS::SQS::QueuePolicy",
-        "desc": "TLS only on the history dead-letter queue.",
-        "node": "dlq",
-        "scene": "dlq"
-      },
-      {
-        "group": "SQS",
-        "icon": "sqs-queue",
-        "logical": "EventsDlqPolicy",
-        "type": "AWS::SQS::QueuePolicy",
-        "desc": "TLS only; the event rules may send to the events dead-letter queue.",
-        "node": "evb",
-        "scene": "calc"
-      },
-      {
-        "group": "SNS",
-        "icon": "sns-topic",
-        "logical": "AlertsTopic",
-        "type": "AWS::SNS::Topic",
-        "name": "sns-useast2-oecalc-instance-alerts-<env>",
-        "desc": "Receives every alarm, internal error, failed launch and failed deployment.",
-        "node": "sns",
-        "scene": "errors"
-      },
-      {
-        "group": "SNS",
-        "icon": "sns-topic",
-        "logical": "AlertsTopicPolicy",
-        "type": "AWS::SNS::TopicPolicy",
-        "desc": "TLS only; the alarms and rules of this backend may publish.",
-        "node": "sns",
-        "scene": "errors"
-      },
-      {
-        "group": "SNS",
-        "icon": "sns-email-notification",
-        "logical": "AlertsEmailSubscription",
-        "type": "AWS::SNS::Subscription",
-        "desc": "Mails the support address, given at deploy time and kept out of the repository.",
-        "node": "sns",
-        "scene": "errors"
+        "group": "Nested stacks",
+        "icon": "cloudformation-stack",
+        "logical": "AppStack",
+        "type": "AWS::CloudFormation::Stack",
+        "desc": "Nested templates/nested/app.yaml.",
+        "node": "stkApp"
       }
     ]
   },
   {
     "id": "app",
-    "title": "app",
+    "title": "AppStack (nested)",
     "tool": "CFN",
     "icon": "cloudformation-stack",
-    "name": "stk-useast2-oecalc-instance-app-<env>",
+    "name": "stk-useast2-oecalc-instance-app-<env>-AppStack-<generated>",
     "node": "stkApp",
     "scene": "stacks",
-    "desc": "Template aws/cloudformation/templates/app.yaml (plain CloudFormation, deployed with sam deploy), samconfig section <env>-us-east-2-app. Security groups, instance role, launch template, Auto Scaling group, load balancer, logs, 16 alarms per environment and the failure rules. Deploys last: it reads 21 exports with Fn::ImportValue.",
+    "desc": "Template templates/nested/app.yaml: security groups, instance role, launch template, Auto Scaling group, load balancer, logs, Session Manager document, 16 alarms per environment and the failure rules.",
     "resources": [
       {
         "group": "Security groups",
@@ -1023,6 +1080,25 @@ const STACKS = [
         "desc": "JSON logs of the history worker.",
         "node": "cw",
         "scene": "dlq"
+      },
+      {
+        "group": "CloudWatch Logs",
+        "icon": "cloudwatch-logs",
+        "logical": "SessionLogGroup",
+        "type": "AWS::Logs::LogGroup",
+        "name": "lg-useast2-oecalc-instance-session-<env>",
+        "desc": "Session Manager transcripts; prod: encrypted with the data key.",
+        "node": "cw",
+        "scene": "replace"
+      },
+      {
+        "group": "Session access",
+        "icon": "cloudwatch-logs",
+        "logical": "SessionDocument",
+        "type": "AWS::SSM::Document",
+        "name": "ssmd-useast2-oecalc-instance-session-<env>",
+        "desc": "Own Session Manager document: sessions are logged to the session log group, idle timeout 20 minutes, no run-as.",
+        "node": "cw"
       },
       {
         "group": "CloudWatch Logs",
@@ -1143,7 +1219,7 @@ const STACKS = [
         "icon": "waf",
         "logical": "WebAclAssociation",
         "type": "AWS::WAFv2::WebACLAssociation",
-        "desc": "Optional: created only when a web ACL is given (none today, backlog IB-03)."
+        "desc": "Optional: created when a web ACL is given."
       },
       {
         "group": "S3",
@@ -1401,22 +1477,11 @@ const STACKS = [
         "logical": "DeployFailedRule",
         "type": "AWS::Events::Rule",
         "name": "evr-useast2-oecalc-instance-deploy-failed-<env>",
-        "desc": "Default bus: a rollback of this App stack goes to the alerts topic.",
+        "desc": "Default bus: a rollback of the app root or of its nested stack goes to the alerts topic.",
         "node": "defbus",
         "scene": "rollback"
       }
     ]
-  },
-  {
-    "id": "root",
-    "title": "root (planned)",
-    "tool": "PLANNED",
-    "icon": "cloudformation-stack",
-    "name": "stk-useast2-oecalc-instance-<env>",
-    "node": "stkRoot",
-    "scene": "stacks",
-    "desc": "PLANNED by ADR 0008, not in the repository: root.yaml, its parameter file and samconfig section do not exist yet. It would create Data, Network and App as nested stacks (AWS::CloudFormation::Stack) and pass outputs as parameters instead of exports. No resources of its own are listed because no template exists.",
-    "resources": []
   }
 ];
 

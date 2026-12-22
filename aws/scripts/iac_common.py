@@ -10,8 +10,10 @@ import json
 import re
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, time
 from pathlib import Path
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 import boto3
 import yaml
@@ -24,6 +26,8 @@ TEMPLATES_DIR = CLOUDFORMATION_ROOT / "templates"
 STACKS_FILE = TEMPLATES_DIR / "stacks.json"
 ENVIRONMENTS = ("dev", "prod")
 ROOTS = ("foundation", "app")
+NAT_TIME_ZONE = "America/Panama"
+NAT_WINDOW = (time(21, 50), time(22, 10))  # start included, end excluded
 
 # (service name, region) -> client. Tests pass a factory that returns fakes.
 ClientFactory = Callable[[str, str], Any]
@@ -109,6 +113,11 @@ def read_json_object(path: Path, what: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ScriptError(f"{what} ({path.name}) is not a JSON object")
     return data
+
+
+def in_night_window(moment: datetime) -> bool:
+    """True when the moment falls in the dev window around the nightly NAT switch-off."""
+    return NAT_WINDOW[0] <= moment.astimezone(ZoneInfo(NAT_TIME_ZONE)).time() < NAT_WINDOW[1]
 
 
 def require_environment(env: str) -> None:

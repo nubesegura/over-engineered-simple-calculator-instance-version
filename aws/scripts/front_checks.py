@@ -12,7 +12,7 @@ creates them does not exist; (7) dev: no start between 21:50 and 22:10 America/P
 `--deploy` (absent in destroy mode, which skips checks (4) and (5)): the SAM artifacts bucket named by SSM
 resolves, belongs to the verified account and lives in
 us-east-2, and `ALLOWED_ORIGIN` and `API_HOST_NAME` are present. `--require-secrets`: `ROLE_ARN` and
-`AWS_ACCOUNT_ID` are non-empty. Every check runs even after a failure; exit code 0 when every check passes,
+`AWS_ACCOUNT_ID` are set and well formed. Every check runs even after a failure; exit code 0 when every check passes,
 1 otherwise.
 
 No message holds an account id, an ARN, a bucket name, a log group name or a Cognito value: values are masked
@@ -23,24 +23,27 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from iac_common import (
     AWS_ROOT,
     ENVIRONMENTS,
+    NAT_TIME_ZONE,
+    NAT_WINDOW,
     ClientFactory,
     ScriptError,
     aws_error,
     environment_entry,
     error_code,
+    in_night_window,
     make_client_factory,
     print_line,
     read_json_object,
@@ -54,10 +57,12 @@ from mask import Masker
 BUCKET_REGION = "us-east-2"
 ADDONS_ACTION = "owner action: account add-ons"
 BASELINE_ACTION = "owner action: account baseline"
-NAT_TIME_ZONE = "America/Panama"
-NAT_WINDOW = (time(21, 50), time(22, 10))
 COGNITO_VARIABLES = ("COGNITO_USER_POOL_ID", "COGNITO_APP_CLIENT_ID")
 DEPLOY_VARIABLES = ("ALLOWED_ORIGIN", "API_HOST_NAME")
+SECRET_FORMATS = {
+    "ROLE_ARN": re.compile(r"arn:aws[a-z-]*:iam::[0-9]{12}:role/[\w+=,.@/-]+"),
+    "AWS_ACCOUNT_ID": re.compile(r"[0-9]{12}"),
+}
 
 Clock = Callable[[], datetime]
 
@@ -105,10 +110,14 @@ def check_iac_tool(environ: Mapping[str, str]) -> None:
 
 
 def check_secrets_present(environ: Mapping[str, str]) -> None:
-    """ROLE_ARN and AWS_ACCOUNT_ID are non-empty; only the names are listed."""
-    empty = [name for name in ("ROLE_ARN", "AWS_ACCOUNT_ID") if not environ.get(name, "").strip()]
+    """ROLE_ARN and AWS_ACCOUNT_ID are set and well formed; only the names are listed."""
+    values = {name: environ.get(name, "").strip() for name in SECRET_FORMATS}
+    empty = [name for name, value in values.items() if not value]
     if empty:
         raise FrontCheckError(f"empty or missing secrets: {', '.join(empty)}; pass them by name from the caller")
+    malformed = [name for name, value in values.items() if not SECRET_FORMATS[name].fullmatch(value)]
+    if malformed:
+        raise FrontCheckError(f"secrets not in the expected format: {', '.join(malformed)}")
 
 
 def verified_account(factory: ClientFactory, masker: Masker) -> str:
@@ -278,8 +287,7 @@ def check_night_window(env: str, clock: Clock) -> None:
     """Dev only: refuse to start between 21:50 and 22:10 America/Panama (the NAT gateway goes off at 22:00)."""
     if env != "dev":
         return
-    now = clock().astimezone(ZoneInfo(NAT_TIME_ZONE))
-    if NAT_WINDOW[0] <= now.time() < NAT_WINDOW[1]:
+    if in_night_window(clock()):
         raise FrontCheckError(
             f"the run would meet the nightly NAT shutdown (22:00 {NAT_TIME_ZONE}): start it before "
             f"{NAT_WINDOW[0]:%H:%M} or after {NAT_WINDOW[1]:%H:%M}"

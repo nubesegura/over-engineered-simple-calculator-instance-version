@@ -35,7 +35,7 @@ ARGS = PARSER.parse_args()
 HTML_DIR = ARGS.html_dir
 ENV = "&lt;env&gt;"
 
-W, H = 3140, 2660
+W, H = 3140, 2790
 d = Diagram("Instance backend AWS components", W, H)
 
 
@@ -76,7 +76,7 @@ d.box(
     20,
     3060,
     60,
-    f"Over-engineered calculator, instance backend - AWS components ({ENV} = dev or prod) - as built in the repository, not deployed; PLANNED = not in the repository",
+    f"Over-engineered calculator, instance backend - AWS components ({ENV} = dev or prod) - built, not deployed yet",
     fill=NAVY,
     stroke=NAVY,
     fcolor="#ffffff",
@@ -114,7 +114,7 @@ d.box(
     160,
     1590,
     230,
-    "Accounts baseline and add-ons repositories",
+    "Accounts baseline and add-ons repositories (owned elsewhere)",
     fill="#fafafa",
     stroke="#7f7f7f",
     dashed=True,
@@ -126,8 +126,8 @@ d.box(
     430,
     1220,
     1290,
-    f"VPC vpc-useast2-oecalc-instance-{ENV} (Network stack: VPC, subnets, gateways, endpoints, flow logs) - dev 10.51.0.0/24, prod 10.52.0.0/24, 2 AZs<br>"
-    "ALB, Auto Scaling group, launch template and instances inside it belong to the App stack (orange labels)",
+    f"VPC vpc-useast2-oecalc-instance-{ENV} (foundation root, NetworkStack: VPC, subnets, gateways, endpoints) - dev 10.51.0.0/24, prod 10.52.0.0/24, 2 AZs<br>"
+    "ALB, Auto Scaling group, launch template and instances belong to the app root, AppStack (orange labels)",
     fill="#f4f9ff",
     stroke="#8C4FFF",
     fs=14,
@@ -162,7 +162,7 @@ d.box(
     920,
     730,
     560,
-    f"App stack: Auto Scaling group asg-useast2-oecalc-instance-{ENV}<br>dev 1-2 t4g.micro, prod 2-4 t4g.small (standard credits)",
+    f"App root: Auto Scaling group asg-useast2-oecalc-instance-{ENV}<br>dev 1-2 t4g.micro, prod 2-4 t4g.small (standard credits)",
     fill="#fff7ef",
     stroke="#ED7100",
     fs=13,
@@ -199,7 +199,7 @@ d.box(
     430,
     380,
     230,
-    "Dev only: NAT switch (Network stack)",
+    "Dev only: NAT switch (NetworkStack)",
     fill="#fffdf5",
     stroke="#ED7100",
     dashed=True,
@@ -211,11 +211,12 @@ d.box(
     860,
     380,
     200,
-    "Accounts baseline (artifacts bucket)",
+    "Add-ons repository (artifacts bucket)",
     fill="#fafafa",
     stroke="#7f7f7f",
     dashed=True,
     fs=13,
+    valign="bottom",
 )
 d.box(
     "data",
@@ -223,7 +224,7 @@ d.box(
     430,
     670,
     1290,
-    "Data stack: key, data and messaging",
+    "Foundation root, DataStack: key, data and messaging",
     fill="#ffffff",
     stroke="#C925D1",
     fs=14,
@@ -239,6 +240,7 @@ d.box(
     fill="#ffffff",
     stroke="#E7157B",
     fs=14,
+    align="right",
 )
 d.box(
     "webpage",
@@ -261,10 +263,10 @@ d.icon("cog", UX, 930, "cognito", "sec", "Cognito user pool<br>ID token issuer")
 d.box(
     "gh",
     40,
-    1890,
+    1885,
     260,
     90,
-    "GitHub Actions<br>deploy PLANNED (CI only)",
+    "GitHub Actions<br>deploy-dev, deploy-prod,<br>destroy-dev (dev only)",
     fill="#f1f5f9",
     stroke="#334155",
     valign="middle",
@@ -292,17 +294,23 @@ d.icon("r53", 560, 270, "route_53", "net", "Route 53 weighted alias<br>api.&lt;w
 d.icon(
     "acm", 900, 270, "certificate_manager_3", "sec", "ACM certificate<br>SSM api-certificate-arn"
 )
-d.icon("waf", 1290, 270, "waf", "sec", "Regional web ACL: none<br>(DEV-02, IB-03)")
 d.icon(
     "deploy",
-    1640,
+    1420,
     270,
     "identity_and_access_management",
     "sec",
-    "GitHub deploy role<br>permissions boundary",
+    "Accounts baseline: deploy<br>role, permissions boundary",
 )
-d.icon("smpref", 2010, 270, "systems_manager", "mgmt", "Session Manager<br>preferences document")
-d.icon("ami", 2380, 270, "systems_manager", "mgmt", "Public SSM parameter<br>AL2023 arm64 AMI")
+d.icon(
+    "artname",
+    1930,
+    270,
+    "systems_manager",
+    "mgmt",
+    "Add-ons: SSM parameter with<br>the artifacts bucket name",
+)
+d.icon("ami", 2440, 270, "systems_manager", "mgmt", "AWS public SSM parameter<br>AL2023 arm64 AMI")
 
 # ---- VPC: public subnets ----------------------------------------------------------------------------
 ALBX, ALBY = 620, 640
@@ -312,7 +320,7 @@ d.icon(
     ALBY,
     "elastic_load_balancing",
     "net",
-    f"App stack: alb-useast2-oecalc-instance-{ENV}<br>HTTPS 443, TLS 1.3, access logs",
+    f"App root: alb-useast2-oecalc-instance-{ENV}<br>HTTPS 443, TLS 1.3, access logs",
     lab="above",
 )
 small(
@@ -334,14 +342,14 @@ small(
     1250,
     590,
     110,
-    f"App stack: launch template lt-useast2-oecalc-instance-{ENV}<br>IMDSv2, no key, no public IP, gp3 8 GiB encrypted,<br>"
+    f"App root: launch template lt-useast2-oecalc-instance-{ENV}<br>IMDSv2, no key, no public IP, gp3 8 GiB encrypted,<br>"
     "HTTPS 8443 self-signed RSA 2048",
     stroke="#ED7100",
     fill="#ffffff",
 )
 small("s3gw", 1270, 885, 290, 90, "Gateway endpoint S3<br>bundle and OS repositories")
 small("ddbgw", 1270, 1080, 290, 90, "Gateway endpoint DynamoDB<br>history table only")
-small("flog", 1270, 1560, 290, 90, "Prod only: VPC flow logs<br>log group, default encryption")
+small("flog", 1270, 1560, 290, 90, "Prod only: VPC flow logs<br>log group, data key (CMK)")
 
 # ---- column between the VPC and the data stack -----------------------------------------------------------
 d.icon("lmb", 1745, 535, "lambda", "compute", "natswitch function<br>on / off, custom res.")
@@ -401,10 +409,15 @@ d.icon(
     BY,
     "cloudformation",
     "mgmt",
-    f"Stacks network, data, app<br>stk-...-instance-&lt;stack&gt;-{ENV}",
+    f"Root stacks foundation, app<br>stk-...-instance-&lt;root&gt;-{ENV}",
 )
 d.icon(
-    "cw", xs[1], BY, "cloudwatch_2", "mgmt", "CloudWatch: logs, 16 alarms,<br>dev night mute rule"
+    "cw",
+    xs[1],
+    BY,
+    "cloudwatch_2",
+    "mgmt",
+    "CloudWatch: api, worker, system<br>logs, 16 alarms, dev mute rule",
 )
 d.icon(
     "iam",
@@ -414,7 +427,10 @@ d.icon(
     "sec",
     "Instance and switch roles<br>least privilege",
 )
-d.icon("ssm", xs[4], BY, "systems_manager", "mgmt", "Session Manager<br>no SSH, no port 22")
+d.icon("ssm", xs[2], BY, "systems_manager", "mgmt", "Session Manager<br>no SSH, no port 22")
+d.icon(
+    "sdoc", xs[4], BY, "systems_manager", "mgmt", "Own session document<br>and session log group"
+)
 d.icon("xray", xs[5], BY, "xray", "mgmt", "X-Ray via agent OTLP<br>(prod only, ~5 %)")
 d.icon(
     "par",
@@ -454,18 +470,18 @@ d.edge("sns", "email", (1, 0.5), (0, 0.5), num=15, dashed=True, lp=0.4)
 d.edge("gh", "cfn", (1, 0.5), (0, 0.5), num=16)
 d.edge("sched", "lmb", (0, 0.5), (1, 0.5), num=17, dashed=True)
 d.edge("lmb", "nat", (0, 0.5), ((890 - 760) / 260, 0), [(890, 535)], num=18, dashed=True, lp=-0.3)
-# sam deploy order of the three stacks (network, data, app) and the packaged templates in the artifacts bucket
+# deploy order: foundation root (DataStack, then NetworkStack), then app root; packaged templates and bundle
 d.edge(
     "cfn",
     "data",
     (0.75, 0),
     ((2400 - 2070) / 670, 1),
     [(549.5, 1745), (2400, 1745)],
-    num=20,
+    num=19,
     dashed=True,
     lp=0.6,
 )
-d.edge("cfn", "vpc", (0.5, 0), ((530 - 400) / 1220, 1), num=19, dashed=True)
+d.edge("cfn", "vpc", (0.5, 0), ((530 - 400) / 1220, 1), num=20, dashed=True)
 d.edge("cfn", "asg", (0.12, 0), ((500.36 - 470) / 730, 1), num=21, dashed=True, lp=0.6)
 d.edge(
     "art",
@@ -480,11 +496,11 @@ d.edge(
 
 # ---- legend and notes ------------------------------------------------------------------------------
 LY = 2170
-d.box("legend", 40, LY, 3060, 450, "Legend and notes", fill="#f8fafc", stroke=NAVY, fs=16)
+d.box("legend", 40, LY, 3060, 580, "Legend and notes", fill="#f8fafc", stroke=NAVY, fs=16)
 left = (
     "<b>Request path</b><br>"
     "[1] The browser resolves api.&lt;web domain&gt;; the shared-resources weighted alias points at this ALB (dotted: DNS).<br>"
-    "[2] HTTPS 443 with the Cognito ID token. No web ACL (deviation DEV-02, backlog IB-03).<br>"
+    "[2] HTTPS 443 with the Cognito ID token.<br>"
     "[3] Users sign in through the web page and receive the ID token (dotted: identity).<br>"
     "[4] ALB forwards to the target group, HTTPS 8443; health GET /api/instance/v1/health every 10 s.<br><br>"
     "<b>Outbound from the private subnets (no public IPv4 on instances)</b><br>"
@@ -492,7 +508,7 @@ left = (
     "[7] [8] The worker writes and the API reads the history table through the DynamoDB gateway endpoint.<br>"
     "[9] [10] [11] Everything else leaves through the NAT gateway (AZ a) and the internet gateway to the regional<br>"
     "public endpoints: EventBridge, SQS, CloudWatch Logs and metrics, SSM, CloudFormation signals, ELB target health,<br>"
-    "Auto Scaling lifecycle, X-Ray (prod) and the Cognito key set. Prod: if AZ a fails, calculations fail (DEV-07).<br><br>"
+    "Auto Scaling lifecycle, X-Ray (prod) and the Cognito key set. Prod: if AZ a fails, calculations fail.<br><br>"
     "<b>Dev only: NAT switch</b><br>"
     "[17] EventBridge Scheduler (America/Panama) invokes the function: on 08:00, check 08:15, off 22:00; DLQ, Errors alarm.<br>"
     "[18] The function creates or deletes the NAT gateway and the 0.0.0.0/0 route; the Elastic IP stays in the stack."
@@ -503,23 +519,25 @@ right = (
     "[13] After 3 failed receives a message moves to the history DLQ (alarm). Undelivered events go to the events DLQ.<br>"
     "[14] Rule internal-errors sends InternalErrorOccurred to the alerts topic; alarms and filtered default-bus rules<br>"
     "publish there too. [15] The topic emails the support address (confirmed subscription).<br>"
-    "[16] PLANNED: a deploy workflow (only the CI workflows ci.yml, aws-ci.yml and custom-rules-scan.yml exist) deploys through OIDC<br>"
-    "(dev: NAT switch on first) and uploads the bundle. Nothing is deployed yet.<br><br>"
+    "[16] GitHub Actions assumes the deploy role through OIDC (push to develop or main when DEPLOY_ON_PUSH is true, or manual).<br>"
+    "It creates, checks and executes change sets: foundation root, then app root. Destroy DEV removes app, then foundation.<br>"
+    "[19] [20] Foundation root: nested DataStack, then NetworkStack (receives KeyArn). [21] App root: nested AppStack.<br>"
+    "The deploy script reads the foundation outputs and passes them to the app root as parameters: no exports.<br>"
+    "[22] Packaged templates and the instance bundle go to the artifacts bucket (name read from the add-ons SSM parameter).<br><br>"
     "<b>Notes</b><br>"
     "Security groups: ALB in 443 from anywhere, out 8443 to instances; instances in 8443 from the ALB only, out 443.<br>"
     "Dev night 22:00-08:00: calculations return 500, logs wait on disk, no Session Manager or deployments; the<br>"
     "path-dependent alarms are muted until 08:20. Prod NAT gateway and route are stack resources, always on.<br>"
     "Logs 14 days (dev) / 90 days (prod); ALB access logs 14 / 90 days, prod server access logs of that bucket 90 days.<br>"
-    "CMK on table, queues, topic, backups and prod app logs; prod flow logs: default encryption (DEV-12).<br>"
-    "Egress 443 to any host: DEV-08 (backlog IB-04). Stacks as built: three per environment, linked by exports.<br>"
-    "[19] [20] [21] sam deploy order: network, data, app (samconfig.toml); App imports 21 of the 24 exports.<br>"
-    "[22] sam deploy packages each template into the artifacts bucket (&lt;repo&gt;/sam/&lt;env&gt;/&lt;stack&gt;).<br>"
-    "PLANNED (ADR 0008, not in the repository): one root stack per environment with nested stacks, no exports.<br>"
+    "CMK on table, queues, topic, backups and the prod app, worker, system, session and flow log groups.<br>"
+    "Prod stack policy on the foundation root and DataStack: no replace or delete of the table, key or backup vault.<br>"
+    "An app root rollback is mailed. Instances use outbound HTTPS through the NAT gateway.<br>"
     "Solid arrow: request or data path. Dotted arrow: asynchronous, DNS, identity or control.<br>"
-    "Dashed group: owned by another repository, or dev only. 'prod only' marks resources that exist only in prod."
+    "Dashed group: owned by another repository, or dev only. 'prod only' marks resources that exist only in prod.<br>"
+    "Built in the repository, not deployed yet: nothing here has been proven in AWS."
 )
-d.text("legL", 70, LY + 50, 1480, 390, left, fs=15)
-d.text("legR", 1590, LY + 50, 1490, 390, right, fs=15)
+d.text("legL", 70, LY + 50, 1480, 520, left, fs=15)
+d.text("legR", 1590, LY + 50, 1490, 520, right, fs=15)
 
 xml = d.xml()
 if ARGS.check:

@@ -40,6 +40,7 @@ REQUIRED_TAGS = ("team-owner", "project-name", "app-name", "repo-name", "env-typ
 WEB_ACL_ARN = re.compile(r"^arn:aws:wafv2:us-east-2:[0-9]{12}:regional/webacl/.+$")
 BUNDLE_KEY = re.compile(r"^[A-Za-z0-9._/-]{1,512}$")
 BUNDLE_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+EMAIL_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")  # AllowedPattern of SupportEmail
 NO_WAF_SUMMARY = "prod without a web ACL (no regional web ACL published)"
 
 
@@ -130,6 +131,8 @@ def _foundation_runtime(environ: Mapping[str, str], masker: Masker, values: RunV
     masker.mask(email, always=True)
     if not email:
         raise ScriptError("empty or missing: SUPPORT_EMAIL")
+    if not EMAIL_ADDRESS.fullmatch(email):
+        raise ScriptError("SUPPORT_EMAIL is not an e-mail address")
     return {"SupportEmail": email, "ArtifactsBucketName": _bucket(values, masker)}
 
 

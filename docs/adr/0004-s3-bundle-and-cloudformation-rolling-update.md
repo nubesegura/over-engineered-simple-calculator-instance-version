@@ -52,3 +52,10 @@ refresh started by the pipeline: not chosen, the owner chose the rolling update 
   not cut by the schedule (ADR 0007).
 - To prove in dev before the IaC is merged: one rollout with a forced rollback (signal after `DescribeTargetHealth`, temporary
   extra instance, lifecycle completion, rollback mail) and one deploy crossing 22:00 (design review, section 8, P4).
+
+## Amendment (2026-12-22)
+
+As built (spec 004, not deployed yet): the artifacts bucket name is read at run time from the SSM parameter
+`/addons/org/sam-artifacts/bucket-name`, which replaces the `ARTIFACTS_BUCKET_NAME` GitHub variable (backlog IB-05). The bundle
+is built on an x86 runner with aarch64 wheels, not on an arm64 runner. Packaged nested templates and the switch function go
+under `over-engineered-simple-calculator-instance-version/sam/<env>/`, outside the `<env>/` prefix the instances read.
