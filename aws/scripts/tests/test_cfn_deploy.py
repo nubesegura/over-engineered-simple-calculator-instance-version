@@ -230,6 +230,36 @@ def test_the_guard_refusal_stops_the_run_and_nothing_is_executed(world: World, a
     assert not [e for e in world.events if e.startswith("execute")]
 
 
+@pytest.mark.parametrize(("status", "kind"), [(None, "CREATE"), ("UPDATE_COMPLETE", "UPDATE")])
+def test_an_executed_change_set_already_removed_is_not_a_failure(
+    world: World, aws_tree: Path, status: str | None, kind: str
+) -> None:
+    world.cfn.status[world.foundation] = world.cfn.status[world.app] = status
+    world.cfn.executed_set_error = "ChangeSetNotFound"
+    world.cfn.in_progress_polls = 0  # the execution is already over at the first status read
+    assert run_deploy(world, aws_tree).executed == {"foundation": True, "app": True}
+    assert world.cfn.created[world.app]["ChangeSetType"] == kind
+
+
+def test_another_error_after_the_execution_is_still_refused(world: World, aws_tree: Path) -> None:
+    world.cfn.executed_set_error = "AccessDenied"
+    with pytest.raises(ScriptError, match="cannot read the change set: AccessDenied"):
+        run_deploy(world, aws_tree)
+    assert "create_change_set:app" not in world.events
+
+
+def test_a_removed_change_set_does_not_make_the_old_status_the_result(world: World) -> None:
+    world.cfn.status[world.foundation] = "UPDATE_COMPLETE"
+    world.cfn.pending["set"] = world.foundation
+    world.cfn.executed = {"set"}
+    world.cfn.executed_set_error = "ChangeSetNotFound"
+    before = ("UPDATE_COMPLETE", "0")
+    with pytest.raises(ScriptError, match="timed out"):
+        cfn_deploy._wait_execution_started(world.cfn, world.foundation, "set", before, world.sleep)
+    world.cfn.updated[world.foundation] = 1  # the same status, updated again: the new result
+    cfn_deploy._wait_execution_started(world.cfn, world.foundation, "set", before, world.sleep)
+
+
 # -- the guard that wraps cfn_guard --------------------------------------------------------------
 
 

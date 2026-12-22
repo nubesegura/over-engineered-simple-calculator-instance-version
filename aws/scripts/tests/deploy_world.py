@@ -51,6 +51,9 @@ class FakeStackCfn:
         self.final: dict[str, str] = {}
         self.exec_final: str | None = None
         self.change_set_error: str | None = None
+        self.executed_set_error: str | None = None  # error of DescribeChangeSet on an executed change set
+        self.executed: set[str] = set()
+        self.updated: dict[str, int] = {}  # stack -> executions, reported as LastUpdatedTime
 
     def _kind(self, name: str) -> str:
         return self.kinds[name]
@@ -66,7 +69,7 @@ class FakeStackCfn:
         if name not in self.status or self.status[name] is None:
             raise client_error("ValidationError", f"Stack with id {name} does not exist", "DescribeStacks")
         status = self.status[name]
-        if status is not None and name in self.final and status.endswith("_IN_PROGRESS"):
+        if status != "REVIEW_IN_PROGRESS" and name in self.final and str(status).endswith("_IN_PROGRESS"):
             if self._polls.get(name, 0) >= self.in_progress_polls:
                 self.status[name] = status = self.final[name]
             else:
@@ -78,6 +81,7 @@ class FakeStackCfn:
         stack = {
             "StackName": name,
             "StackStatus": status,
+            "LastUpdatedTime": self.updated.get(name, 0),
             "Outputs": [{"OutputKey": k, "OutputValue": v} for k, v in values.items()],
         }
         return {"Stacks": [stack]}
@@ -97,6 +101,8 @@ class FakeStackCfn:
         name = kwargs["ChangeSetName"]
         if name.startswith("nested-set-"):
             return {"Status": "CREATE_COMPLETE", "Changes": [_change(*item) for item in self.nested_changes]}
+        if name in self.executed and self.executed_set_error:
+            raise client_error(self.executed_set_error, operation="DescribeChangeSet")
         stack = self.pending[name]
         changes = self.changes[self._kind(stack)]
         if changes is None:
@@ -119,6 +125,8 @@ class FakeStackCfn:
     def execute_change_set(self, **kwargs: Any) -> dict[str, Any]:
         stack = kwargs["StackName"]
         self.events.append(f"execute:{self._kind(stack)}")
+        self.executed.add(kwargs["ChangeSetName"])
+        self.updated[stack] = self.updated.get(stack, 0) + 1
         created = self.status[stack] == "REVIEW_IN_PROGRESS"
         self.status[stack] = "CREATE_IN_PROGRESS" if created else "UPDATE_IN_PROGRESS"
         self.final[stack] = self.exec_final or ("CREATE_COMPLETE" if created else "UPDATE_COMPLETE")
