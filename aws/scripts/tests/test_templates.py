@@ -141,10 +141,6 @@ FROZEN = {
         TargetGroup AWS::ElasticLoadBalancingV2::TargetGroup
         HttpsListener AWS::ElasticLoadBalancingV2::Listener
         WebAclAssociation AWS::WAFv2::WebACLAssociation
-        AlbLogsBucket AWS::S3::Bucket
-        AlbLogsBucketPolicy AWS::S3::BucketPolicy
-        ServerLogsBucket AWS::S3::Bucket
-        ServerLogsBucketPolicy AWS::S3::BucketPolicy
         ApiDnsNameParameter AWS::SSM::Parameter
         ApiHostedZoneIdParameter AWS::SSM::Parameter
         AlarmUnhealthyHosts AWS::CloudWatch::Alarm
@@ -215,7 +211,6 @@ UNTAGGABLE_OK = {
     "AWS::AutoScaling::ScalingPolicy",
     "AWS::ElasticLoadBalancingV2::Listener",
     "AWS::WAFv2::WebACLAssociation",
-    "AWS::S3::BucketPolicy",
     "AWS::Scheduler::Schedule",
     "Custom::NatSwitch",
     "AWS::CloudFormation::Stack",
@@ -292,7 +287,7 @@ def test_every_old_resource_lives_in_exactly_one_nested_template(templates: Any)
 
 
 def test_frozen_counts_match_the_verified_facts() -> None:
-    assert {n: len(r) for n, r in FROZEN_RESOURCES.items()} == {"network": 32, "data": 23, "app": 49}
+    assert {n: len(r) for n, r in FROZEN_RESOURCES.items()} == {"network": 32, "data": 23, "app": 45}
 
 
 def test_frozen_list_matches_git_baseline() -> None:
@@ -310,6 +305,9 @@ def test_frozen_list_matches_git_baseline() -> None:
         old = load_yaml(proc.stdout.decode("utf-8"))
         actual[name] = {k: v["Type"] for k, v in old["Resources"].items()}
     added = {"SessionLogGroup", "SessionDocument"}  # added after the baseline (session logging owned here)
+    # Removed after the baseline: the own log buckets (the shared add-ons bucket is used instead).
+    removed = {"AlbLogsBucket", "AlbLogsBucketPolicy", "ServerLogsBucket", "ServerLogsBucketPolicy"}
+    actual["app"] = {k: t for k, t in actual["app"].items() if k not in removed}
     assert actual == {n: {k: t for k, t in r.items() if k not in added} for n, r in FROZEN_RESOURCES.items()}
 
 
@@ -535,6 +533,16 @@ def test_certificate_parameter_matches_registry(registry: Any, param_files: Any)
     for env, pf in param_files.items():
         assert pf["Parameters"]["CertificateArn"] == registry["certificateParameter"][env]
         assert registry["certificateParameter"][env] == f"/oecalc/{env}/api-certificate-arn"
+
+
+def test_load_balancer_logs_go_to_the_shared_bucket(registry: Any, param_files: Any, templates: Any) -> None:
+    for pf in param_files.values():
+        assert pf["Parameters"]["AlbLogsBucketName"] == registry["albAccessLogsBucketParameter"]
+    balancer = templates["nested/app"]["Resources"]["LoadBalancer"]["Properties"]
+    attributes = {item["Key"]: item["Value"] for item in balancer["LoadBalancerAttributes"]}
+    prefix = f"{registry['repository']}/${{EnvType}}"
+    assert prefix in str(attributes["access_logs.s3.prefix"])
+    assert "AlbLogsBucketName" in str(attributes["access_logs.s3.bucket"])
 
 
 def test_api_contract_parameters_follow_the_naming_and_must_not_exist_list(registry: Any) -> None:

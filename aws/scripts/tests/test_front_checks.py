@@ -135,6 +135,7 @@ class Ssm(FakeSsm):
             "/oecalc/dev/api-certificate-arn": CERT_ARN,
             "/oecalc/prod/api-certificate-arn": CERT_ARN,
             "/addons/org/sam-artifacts/bucket-name": BUCKET,
+            "/addons/org/elb-logs/bucket-name": "fake-elb-logs-bucket-0001",
         }
         super().__init__({**defaults, **(values or {})})
 
@@ -176,7 +177,7 @@ def test_a_ready_account_passes_every_check(env: str, aws_tree: Path) -> None:
     factory = world(iam=Iam(), ssm=Ssm())
     report, _ = run(factory, env, aws_tree, deploy=True, require_secrets=True)
     assert report.failures == []
-    assert "artifacts bucket" in report.passed
+    assert {"artifacts bucket", "ALB log bucket"} <= set(report.passed)
     assert ("prod gates" in report.passed) == (env == "prod")
 
 
@@ -318,7 +319,7 @@ def test_cognito_and_deploy_variables_are_masked_and_named_when_missing() -> Non
 def test_the_artifacts_bucket_is_checked_for_owner_and_region() -> None:
     s3 = S3()
     parameter = "/addons/org/sam-artifacts/bucket-name"
-    front_checks.check_artifacts_bucket(world(s3=s3), FAKE_ACCOUNT, parameter, Masker(Output()))
+    front_checks.check_addons_bucket(world(s3=s3), FAKE_ACCOUNT, parameter, Masker(Output()))
     assert s3.head_calls == [{"Bucket": BUCKET, "ExpectedBucketOwner": FAKE_ACCOUNT}]
 
 
@@ -335,7 +336,7 @@ def test_the_artifacts_bucket_is_checked_for_owner_and_region() -> None:
 )
 def test_artifacts_bucket_failures(clients: dict[str, Any], message: str) -> None:
     with pytest.raises(front_checks.FrontCheckError, match=message) as caught:
-        front_checks.check_artifacts_bucket(
+        front_checks.check_addons_bucket(
             world(**clients), FAKE_ACCOUNT, "/addons/org/sam-artifacts/bucket-name", Masker(Output())
         )
     assert "owner action: account add-ons" in str(caught.value)

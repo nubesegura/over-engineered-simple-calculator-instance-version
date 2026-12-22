@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   App root stack of the instance backend: compute, API and edge (security groups, instance role, launch
-  template, Auto Scaling group, load balancer, listener, log buckets, published parameters, alarms and
+  template, Auto Scaling group, load balancer, listener, published parameters, alarms and
   rules) as one nested stack. It consumes the foundation root outputs as typed parameters read by the deploy
   script (no exports, no cross-stack references) and changes with every application deploy.
 
@@ -48,11 +48,6 @@ Parameters:
     Type: Number
     Description: Retention of the three instance log groups in days (14 dev, 90 prod).
     AllowedValues: [14, 30, 60, 90, 120, 150, 180, 365]
-  AlbLogRetentionDays:
-    Type: Number
-    Description: Retention of the load balancer access logs in days (14 dev, 90 prod).
-    MinValue: 1
-    MaxValue: 365
   WebAclArn:
     Type: String
     Description: Optional regional web ACL to associate with the load balancer (IB-03). Empty means no association.
@@ -85,6 +80,9 @@ Parameters:
   CertificateArn:
     Type: AWS::SSM::Parameter::Value<String>
     Description: Name of the SSM parameter that holds the API certificate ARN (/oecalc/<env>/api-certificate-arn, shared-resources); CloudFormation resolves its value.
+  AlbLogsBucketName:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: Name of the SSM parameter that holds the shared load balancer access log bucket (/addons/org/elb-logs/bucket-name, account add-ons); CloudFormation resolves its value.
   # ---- Values of the foundation root (network and data nested stacks), passed as typed parameters ----
   VpcId:
     Type: String
@@ -171,9 +169,6 @@ Parameters:
     Description: Alerts topic ARN (foundation output).
     AllowedPattern: "^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$"
 
-Conditions:
-  IsProd: !Equals [!Ref EnvType, prod]
-
 Resources:
   AppStack:
     Type: AWS::CloudFormation::Stack
@@ -191,7 +186,6 @@ Resources:
         MaxSize: !Ref MaxSize
         CpuTargetPercent: !Ref CpuTargetPercent
         LogRetentionDays: !Ref LogRetentionDays
-        AlbLogRetentionDays: !Ref AlbLogRetentionDays
         WebAclArn: !Ref WebAclArn
         ArtifactsBucketName: !Ref ArtifactsBucketName
         BundleKey: !Ref BundleKey
@@ -200,6 +194,7 @@ Resources:
         CognitoUserPoolId: !Ref CognitoUserPoolId
         CognitoAppClientId: !Ref CognitoAppClientId
         CertificateArn: !Ref CertificateArn
+        AlbLogsBucketName: !Ref AlbLogsBucketName
         VpcId: !Ref VpcId
         PublicSubnetAId: !Ref PublicSubnetAId
         PublicSubnetBId: !Ref PublicSubnetBId
@@ -235,10 +230,3 @@ Outputs:
   TargetGroupArn:
     Description: Target group ARN.
     Value: !GetAtt AppStack.Outputs.TargetGroupArn
-  AlbLogsBucketName:
-    Description: Load balancer access logs bucket (to empty before a stack deletion).
-    Value: !GetAtt AppStack.Outputs.AlbLogsBucketName
-  ServerLogsBucketName:
-    Condition: IsProd
-    Description: Server access logs bucket (prod only; to empty before a stack deletion).
-    Value: !GetAtt AppStack.Outputs.ServerLogsBucketName

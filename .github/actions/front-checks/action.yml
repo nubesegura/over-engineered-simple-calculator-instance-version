@@ -3,7 +3,7 @@ description: >-
   Shared first steps of the deploy and destroy workflows, in this order: branch check, configuration check (names
   only), AWS credentials through OIDC (one hour) and aws/scripts/front_checks.py (caller account against the
   AWS_ACCOUNT_ID secret, permissions boundary, certificate, Cognito values, Session Manager document, and for a
-  deploy the artifacts bucket and the deploy variables). The caller must have checked out the repository, set up
+  deploy the add-ons buckets and the deploy variables). The caller must have checked out the repository, set up
   Python and installed aws/scripts/locks/requirements-runtime.txt before this action, and the job needs the
   permission id-token: write. Cognito values, the deploy variables and PROD_NESTED_POLICY_REHEARSAL reach the script
   through the env: block of the calling step; nothing in this action prints them.
@@ -29,7 +29,7 @@ inputs:
     required: false
     default: ""
   deploy:
-    description: Also check the artifacts bucket and the deploy variables (deploy only, "true" or "false")
+    description: Also check the add-ons buckets and the deploy variables (deploy only, "true" or "false")
     required: false
     default: "false"
 

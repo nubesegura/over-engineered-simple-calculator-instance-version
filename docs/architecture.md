@@ -33,8 +33,7 @@ Region `us-east-2`, one AWS account per environment. Each environment has two ro
   `HistoryTableArn`, `EventBusName`, `EventBusArn`, `HistoryQueueUrl`, `HistoryQueueArn`, `HistoryQueueName`,
   `HistoryDlqName`, `EventsDlqName`, `AlertsTopicArn` (registry: `templates/stacks.json`). `NatGatewayId` holds `none` in dev,
   `SwitchFunctionName` and `SwitchDlqName` hold `none` in prod.
-- App root outputs: `SessionDocumentName`, `LoadBalancerDnsName`, `AutoScalingGroupName`, `TargetGroupArn`,
-  `AlbLogsBucketName`, `ServerLogsBucketName` (prod).
+- App root outputs: `SessionDocumentName`, `LoadBalancerDnsName`, `AutoScalingGroupName`, `TargetGroupArn`.
 - Static values and the five tags live in `parameters/<env>-us-east-2.json`; each root takes the names it declares.
 - Prod protection: the deploy script sets `stack-policy-foundation-prod.json` on the foundation root and
   `stack-policy-data-prod.json` on `DataStack` (no replace or delete of `HistoryTable`, `KeyProd`, `BackupVault`, nor of
@@ -108,12 +107,10 @@ In both environments the deploy removes every ingress and egress rule of the VPC
 | `AutoScalingGroup` | `AWS::AutoScaling::AutoScalingGroup` | `asg-useast2-oecalc-instance-<env>` | Private subnets, ELB health checks, grace 300 s, warmup 120 s, rolling update one at a time with signals ([ADR 0004](adr/0004-s3-bundle-and-cloudformation-rolling-update.md)) | min 1 max 2 / min 2 max 4 |
 | `DrainLifecycleHook` | `AWS::AutoScaling::LifecycleHook` | `asgh-useast2-oecalc-instance-drain-<env>` | 90 s drain of the worker, default `CONTINUE` | same |
 | `RequestsPerTargetPolicy`, `CpuTargetPolicy` | `AWS::AutoScaling::ScalingPolicy` | - | Target tracking: 1,000 requests per target and average CPU | CPU 10 % / 20 % |
-| `LoadBalancer` | `AWS::ElasticLoadBalancingV2::LoadBalancer` | `alb-useast2-oecalc-instance-<env>` | Internet-facing, IPv4, drop invalid headers, desync `defensive`, idle 60 s, access logs | prod: deletion protection |
+| `LoadBalancer` | `AWS::ElasticLoadBalancingV2::LoadBalancer` | `alb-useast2-oecalc-instance-<env>` | Internet-facing, IPv4, drop invalid headers, desync `defensive`, idle 60 s, access logs to the shared add-ons bucket under `over-engineered-simple-calculator-instance-version/<env>/` | prod: deletion protection |
 | `TargetGroup` | `AWS::ElasticLoadBalancingV2::TargetGroup` | `tg-useast2-oecalc-instance-<env>` | HTTPS 8443, check `GET /api/instance/v1/health` every 10 s, 2/2, deregistration 30 s ([ADR 0005](adr/0005-self-signed-target-certificates.md)) | same |
 | `HttpsListener` | `AWS::ElasticLoadBalancingV2::Listener` | - | 443, `ELBSecurityPolicy-TLS13-1-2-2021-06`, shared certificate; no port 80 ([ADR 0001](adr/0001-public-alb-edge-with-token-verified-in-the-api.md)) | same |
 | `WebAclAssociation` | `AWS::WAFv2::WebACLAssociation` | - | Association supported through the `WebAclArn` parameter (IB-03) | same |
-| `AlbLogsBucket`, `AlbLogsBucketPolicy` | `AWS::S3::Bucket`, `BucketPolicy` | `bckt-useast2-oecalc-instance-alblogs-<account-id>-<env>` | Load balancer access logs; SSE-S3, versioned, public access blocked, TLS only | 14 days / 90 days with server access logging |
-| `ServerLogsBucket`, `ServerLogsBucketPolicy` | `AWS::S3::Bucket`, `BucketPolicy` | `bckt-useast2-oecalc-instance-s3logs-<account-id>-prod` | Server access logs of the bucket above | prod only, 90 days |
 | `ApiDnsNameParameter`, `ApiHostedZoneIdParameter` | `AWS::SSM::Parameter` | `/oecalc/<env>/api-backends/instance/dns-name`, `.../hosted-zone-id` | Alias target read by shared-resources | same |
 | `AlarmUnhealthyHosts`, `AlarmHealthyBelowMin`, `AlarmTarget5xx`, `AlarmElb5xx` | `AWS::CloudWatch::Alarm` | `alrm-useast2-oecalc-instance-{unhealthy-hosts,healthy-below-min,target-5xx,elb-5xx}-<env>` | Load balancer and target health | same |
 | `AlarmHistoryDlq`, `AlarmEventsDlq`, `AlarmQueueAge` | `AWS::CloudWatch::Alarm` | `...-{history-dlq,events-dlq,queue-age}-<env>` | Queues | same |
@@ -135,6 +132,7 @@ Read by this repository (never created here):
 |---|---|---|
 | SSM `/oecalc/<env>/api-certificate-arn` | shared-resources | Listener certificate (resolved by CloudFormation; the deploy checks it is `ISSUED`) |
 | SSM `/addons/org/sam-artifacts/bucket-name` and its bucket | account add-ons | Read at run time by the deploy script: nested templates and switch function under `<repo>/sam/<env>/`, instance bundle under `<repo>/<env>/` |
+| SSM `/addons/org/elb-logs/bucket-name` and its bucket | account add-ons | Load balancer access logs; encryption, access rules and retention (90 days on 2026-12-22) are set there; this repository never empties it |
 | `iamp-useast2-baseline-boundary-org` | accounts baseline | Permissions boundary of every role |
 | Cognito user pool and app client | webpage | Issuer, keys and audience of the ID token |
 | Deploy role (GitHub OIDC) | accounts baseline | `ROLE_ARN` of each GitHub environment |
@@ -151,6 +149,7 @@ Status as of 2026-12-22, from the project records; nothing here was re-checked a
 | shared-resources: backend name `instance` registered | Merged there (its `develop`); not deployed |
 | shared-resources: certificate parameter | Exists in dev and prod |
 | Accounts baseline and add-ons (deploy role, boundary, artifacts bucket parameter) | Dev preflight passed on 2026-12-19; prod preflight pending |
+| Add-ons shared load balancer log bucket | Dev: parameter and bucket policy read on 2026-12-22; prod not checked |
 | GitHub environments `dev` and `prod` (secret and variable names) | Present; values proven only by the first run |
 | Webpage: Cognito identifiers of the environment | Needed for the authenticated end-to-end test; not proven |
 | DNS alias for this backend | Pending the first deployment; weight 0 until the owner raises it |
@@ -171,7 +170,6 @@ Estimates made at design time; no real cost exists yet because nothing is deploy
 | KMS key | 1 | 1 |
 | CloudWatch alarms (own plus target tracking) | 16 + 4 | 16 + 4 |
 | CloudWatch Logs | 14 days | 90 days, plus flow logs |
-| S3 access log buckets | 14 days | 90 days, two buckets |
 | X-Ray traces | none | about 5 % of requests |
 | DynamoDB, SQS, EventBridge, SNS | per request | per request, plus PITR, Contributor Insights and backups |
 | Dev NAT switch (function, 3 schedules, DLQ, mute rule) | cents | none |

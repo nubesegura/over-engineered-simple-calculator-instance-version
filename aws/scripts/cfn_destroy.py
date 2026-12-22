@@ -2,17 +2,18 @@
 """Destroy of the dev environment, two root stacks, plan by default (spec 004 R10).
 
 `--mode plan` (the default) only reads: it lists each root, its nested stacks and their resources (logical id and
-type), the buckets that would be emptied and the NAT gateways that are live. Nothing is changed.
+type) and the NAT gateways that are live. Nothing is changed.
 
 `--mode destroy` runs, in this order:
 
 1. dev, foundation root exists: the NAT switch is invoked with action `off` and the run waits until no NAT gateway
    of the VPC is live (the network stack would also turn it off when it is deleted; doing it first keeps the
    Elastic IP free before the deletion starts);
-2. the load balancer and server access log buckets of the app root (outputs of the app root) are emptied, every
-   version and delete marker (the buckets are not retained and a bucket with objects cannot be deleted);
-3. the app root is deleted and awaited;
-4. the foundation root is deleted and awaited; it is refused while the app root still exists.
+2. the app root is deleted and awaited;
+3. the foundation root is deleted and awaited; it is refused while the app root still exists.
+
+No bucket is emptied or deleted: the load balancer logs go to the shared bucket of the account add-ons, whose
+lifecycle removes them.
 
 Nothing in the dev templates is retained: `DeletionPolicy: Retain` is on prod-only resources (the key, the backup
 vault), and the dev key is deleted with the stack and left in pending deletion (the post-destroy check labels it).
@@ -59,7 +60,6 @@ from iac_common import (
     append_lines,
     aws_error,
     environment_entry,
-    error_code,
     make_client_factory,
     print_line,
     read_registry,
@@ -73,9 +73,6 @@ MODES = ("plan", "destroy")
 LIVE_NAT_STATES = ["pending", "available", "deleting"]
 NAT_POLL_SECONDS = 10
 NAT_MAX_POLLS = 30
-BUCKET_OUTPUTS = ("AlbLogsBucketName", "ServerLogsBucketName")
-BUCKET_BATCH = 1000
-MAX_EMPTY_PASSES = 500
 MAX_NESTING = 4
 MAX_LISTED = 80
 DELETED = frozenset({"DELETE_COMPLETE"})
@@ -162,7 +159,7 @@ def _plan_listing(cfn: Any, stack: str, kind: str, masker: Masker) -> list[str]:
 
 
 # --------------------------------------------------------------------------------------------------
-# NAT and buckets
+# NAT
 # --------------------------------------------------------------------------------------------------
 
 
@@ -207,41 +204,6 @@ def _poll(done: Callable[[], bool], sleep: Sleep, failure: str) -> None:
             return
         sleep(NAT_POLL_SECONDS)
     raise ScriptError(failure)
-
-
-def empty_bucket(s3: Any, bucket: str, emit: Emit) -> None:
-    """Delete every object version and delete marker of the bucket; a bucket that is gone is fine."""
-    removed = 0
-    for _ in range(MAX_EMPTY_PASSES):
-        try:
-            page = s3.list_object_versions(Bucket=bucket, MaxKeys=BUCKET_BATCH)
-            items = [
-                {"Key": item["Key"], "VersionId": item["VersionId"]}
-                for item in (*page.get("Versions", []), *page.get("DeleteMarkers", []))
-            ]
-            if not items:
-                emit(f"log bucket empty ({removed} versions and markers removed)")
-                return
-            result = s3.delete_objects(Bucket=bucket, Delete={"Objects": items, "Quiet": True})
-        except ClientError as exc:
-            if error_code(exc) == "NoSuchBucket":
-                emit("log bucket does not exist")
-                return
-            raise ScriptError(f"cannot empty a log bucket: {aws_error(exc)}") from exc
-        except BotoCoreError as exc:
-            raise ScriptError(f"cannot empty a log bucket: {aws_error(exc)}") from exc
-        if result.get("Errors"):
-            raise ScriptError(f"{len(result['Errors'])} object versions could not be deleted from a log bucket")
-        removed += len(items)
-    raise ScriptError("a log bucket still holds objects after the maximum number of passes")
-
-
-def app_buckets(cfn: Any, root: _Root, masker: Masker) -> list[str]:
-    """The log bucket names in the outputs of the app root, masked; empty when the root does not exist."""
-    if stack_status(cfn, root.stack_name) is None:
-        return []
-    outputs = read_outputs(cfn, root, (), masker)
-    return [outputs[key] for key in BUCKET_OUTPUTS if outputs.get(key)]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -293,7 +255,6 @@ def _plan(
     env: str,
     roots: Sequence[_Root],
     outputs: Mapping[str, str],
-    buckets: Sequence[str],
     factory: ClientFactory,
     masker: Masker,
     emit: Emit,
@@ -309,7 +270,6 @@ def _plan(
     if vpc_id:
         live = live_nat_count(factory("ec2", roots[0].region), vpc_id)
         lines.append(f"NAT gateways live (would be turned off and awaited): {live}")
-    lines.append(f"{len(buckets)} log bucket(s) of the app root would be emptied, every version")
     lines.append("nothing is retained in dev: the key is deleted with the stack and shows as pending deletion")
     for line in lines:
         emit(line)
@@ -337,18 +297,13 @@ def destroy(
     foundation = _Root(env, "foundation", root_stack_name(entry, "foundation"), region)
     cfn = factory("cloudformation", region)
     outputs = _foundation_outputs(cfn, foundation, masker)
-    buckets = app_buckets(cfn, app, masker)
     if mode == "plan":
-        return DestroyResult(_plan(env, (app, foundation), outputs, buckets, factory, masker, emit))
+        return DestroyResult(_plan(env, (app, foundation), outputs, factory, masker, emit))
     function, vpc_id = outputs.get(SWITCH_OUTPUT, NO_SWITCH), outputs.get(VPC_OUTPUT, "")
     if function not in ("", NO_SWITCH) and vpc_id:
         nat_off(factory("lambda", region), factory("ec2", region), function, vpc_id, sleep, emit)
     else:
         emit("NAT step skipped: the foundation root has no switch or VPC output")
-    if buckets:
-        s3 = factory("s3", region)
-        for bucket in buckets:
-            empty_bucket(s3, bucket, emit)
     delete_root(cfn, app.stack_name, "app", sleep, emit, masker)
     delete_foundation_if_app_gone(
         cfn, app_name=app.stack_name, foundation_name=foundation.stack_name, sleep=sleep, emit=emit, masker=masker

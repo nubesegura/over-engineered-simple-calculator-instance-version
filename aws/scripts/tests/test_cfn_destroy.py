@@ -19,7 +19,7 @@ from mask import Masker
 FOUNDATION, APP = stack_names("dev")
 VPC = "vpc-0fakevpc00000001"
 SWITCH = "fnc-useast2-oecalc-instance-natswitch-dev"
-ALB_BUCKET = "fake-alb-logs-bucket-0001"
+LOG_BUCKET = "fake-shared-logs-bucket-0001"
 NESTED_ARN = "arn:aws:cloudformation:us-east-2:123456789012:stack/nested-app/0fake"
 FOUNDATION_NESTED = "arn:aws:cloudformation:us-east-2:123456789012:stack/nested-data/0fake"
 
@@ -32,7 +32,7 @@ class DestroyCfn:
         self.status: dict[str, str | None] = {FOUNDATION: "CREATE_COMPLETE", APP: "UPDATE_COMPLETE"}
         self.outputs: dict[str, dict[str, str]] = {
             FOUNDATION: {"VpcId": VPC, "SwitchFunctionName": SWITCH},
-            APP: {"AlbLogsBucketName": ALB_BUCKET},
+            APP: {},
         }
         self.fail: dict[str, str] = {}
         self.resources: dict[str, list[dict[str, Any]]] = {
@@ -50,7 +50,7 @@ class DestroyCfn:
                     "ResourceType": "AWS::KMS::Key",
                     "PhysicalResourceId": "k",
                     "ResourceStatus": "DELETE_FAILED",
-                    "ResourceStatusReason": f"denied for arn:aws:kms:us-east-2:123456789012:key/x in {ALB_BUCKET}",
+                    "ResourceStatusReason": f"denied for arn:aws:kms:us-east-2:123456789012:key/x in {VPC}",
                 },
                 {
                     "LogicalResourceId": "Table",
@@ -69,8 +69,8 @@ class DestroyCfn:
             ],
             NESTED_ARN: [
                 {
-                    "LogicalResourceId": "AlbLogsBucket",
-                    "ResourceType": "AWS::S3::Bucket",
+                    "LogicalResourceId": "LoadBalancer",
+                    "ResourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
                     "PhysicalResourceId": "b",
                     "ResourceStatus": "DELETE_FAILED",
                 },
@@ -156,44 +156,13 @@ class SwitchLambda:
         return response
 
 
-class Bucket:
-    def __init__(self, events: list[str]) -> None:
-        self.events = events
-        self.batches = [[("a", "1"), ("b", "2")]]
-        self.markers = 1
-        self.errors: list[str] | None = None
-        self.list_error: str | None = None
-        self.deleted: list[Any] = []
-        self.forever = False
-
-    def list_object_versions(self, **kwargs: Any) -> dict[str, Any]:
-        if self.list_error:
-            raise client_error(self.list_error, operation="ListObjectVersions")
-        if self.forever:
-            return {"Versions": [{"Key": "k", "VersionId": "v"}]}
-        if not self.batches:
-            return {}
-        batch = self.batches[0]
-        return {"Versions": [{"Key": k, "VersionId": v} for k, v in batch], "DeleteMarkers": []}
-
-    def delete_objects(self, **kwargs: Any) -> dict[str, Any]:
-        self.events.append("empty_bucket")
-        self.deleted.append(kwargs["Delete"]["Objects"])
-        if self.errors:
-            return {"Errors": [{"Key": "a"}]}
-        if self.batches:
-            self.batches.pop(0)
-        return {}
-
-
 class World:
     def __init__(self) -> None:
         self.events: list[str] = []
         self.cfn = DestroyCfn(self.events)
         self.ec2 = Ec2(self.events)
         self.lam = SwitchLambda(self.events, self.ec2)
-        self.s3 = Bucket(self.events)
-        self.factory = FakeFactory(cloudformation=self.cfn, ec2=self.ec2, s3=self.s3, **{"lambda": self.lam})
+        self.factory = FakeFactory(cloudformation=self.cfn, ec2=self.ec2, **{"lambda": self.lam})
         self.out = Output()
         self.sleeps: list[float] = []
 
@@ -217,7 +186,6 @@ def test_plan_lists_roots_nested_stacks_and_resources_and_changes_nothing(world:
     assert "nested stack: foundation root > DataStack" in text
     assert "resource: foundation root > DataStack > KeyDev (AWS::KMS::Key)" in text
     assert "NAT gateways live (would be turned off and awaited): 1" in text
-    assert "1 log bucket(s)" in text
     assert VPC not in text.replace(f"::add-mask::{VPC}", "")
     assert result.summary[0].startswith("Destroy plan for dev")
 
@@ -227,7 +195,6 @@ def test_plan_with_missing_roots_and_paged_resources(world: World) -> None:
     world.cfn.pages = True
     world.run("plan")
     assert "app root: does not exist" in world.out.text
-    assert "0 log bucket(s)" in world.out.text
 
 
 def test_plan_caps_the_listing(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -254,9 +221,10 @@ def test_unknown_mode_is_refused(world: World) -> None:
         world.run("apply")
 
 
-def test_destroy_order_nat_off_then_bucket_then_app_then_foundation(world: World) -> None:
+def test_destroy_order_nat_off_then_app_then_foundation_and_no_bucket_call(world: World) -> None:
     result = world.run("destroy")
-    assert world.events == ["nat_off", "empty_bucket", "delete_stack:app", "delete_stack:foundation"]
+    assert world.events == ["nat_off", "delete_stack:app", "delete_stack:foundation"]
+    assert "s3" not in [service for service, _region in world.factory.requested]
     assert result.executed
     assert json.loads(world.lam.calls[0]["Payload"]) == {"action": "off"}
     assert world.lam.calls[0]["FunctionName"] == SWITCH
@@ -267,15 +235,14 @@ def test_destroy_order_nat_off_then_bucket_then_app_then_foundation(world: World
 def test_values_are_masked_before_any_line_shows_them(world: World) -> None:
     world.run("destroy")
     lines = world.out.lines
-    for value in (VPC, ALB_BUCKET):
+    for value in (VPC,):
         first_mask = lines.index(f"::add-mask::{value}")
         assert not any(value in line for line in lines[:first_mask])
         assert not any(value in line for line in lines if not line.startswith("::add-mask::"))
 
 
-def test_empty_bucket_and_no_switch_steps_are_skipped(world: World) -> None:
+def test_no_switch_step_is_skipped(world: World) -> None:
     world.cfn.outputs[FOUNDATION] = {"SwitchFunctionName": "none"}
-    world.cfn.outputs[APP] = {}
     world.run("destroy")
     assert world.events == ["delete_stack:app", "delete_stack:foundation"]
     assert "NAT step skipped" in world.out.text
@@ -306,43 +273,12 @@ def test_nat_failures_stop_before_any_deletion(world: World, setup: Any, message
     assert not any(event.startswith("delete_stack") for event in world.events)
 
 
-def test_bucket_is_emptied_in_passes(world: World) -> None:
-    world.s3.batches = [[("a", "1")], [("b", "2")]]
-    world.run("destroy")
-    assert len(world.s3.deleted) == 2
-    assert "log bucket empty (2 versions" in world.out.text
-
-
-@pytest.mark.parametrize(
-    ("setup", "message"),
-    [
-        (lambda w: setattr(w.s3, "errors", ["x"]), "could not be deleted"),
-        (lambda w: setattr(w.s3, "list_error", "AccessDenied"), "AccessDenied"),
-        (lambda w: setattr(w.s3, "forever", True), "maximum number of passes"),
-    ],
-)
-def test_bucket_failures_stop_before_stack_deletion(
-    world: World, setup: Any, message: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(cfn_destroy, "MAX_EMPTY_PASSES", 3)
-    setup(world)
-    with pytest.raises(ScriptError, match=message):
-        world.run("destroy")
-    assert not any(event.startswith("delete_stack") for event in world.events)
-
-
-def test_a_bucket_that_is_gone_is_fine(world: World) -> None:
-    world.s3.list_error = "NoSuchBucket"
-    world.run("destroy")
-    assert "log bucket does not exist" in world.out.text
-
-
 def test_delete_failed_reports_nested_stack_resource_and_scrubbed_reason(world: World) -> None:
     world.cfn.fail[APP] = "DELETE_FAILED"
     with pytest.raises(ScriptError, match="app root ended in DELETE_FAILED"):
         world.run("destroy")
     text = world.out.text
-    assert "DELETE_FAILED in app root > AppStack: AlbLogsBucket (AWS::S3::Bucket)" in text
+    assert "DELETE_FAILED in app root > AppStack: LoadBalancer (AWS::ElasticLoadBalancingV2::LoadBalancer)" in text
     assert "no reason given" in text
     assert "delete_stack:foundation" not in world.events
 
@@ -353,7 +289,7 @@ def test_delete_failed_reason_never_shows_identifiers(world: World) -> None:
         world.run("destroy")
     shown = "\n".join(line for line in world.out.lines if not line.startswith("::add-mask::"))
     assert "foundation root > DataStack: KeyDev (AWS::KMS::Key): denied for ***" in shown
-    for secret in ("arn:aws", "123456789012", ALB_BUCKET):
+    for secret in ("arn:aws", "123456789012", VPC):
         assert secret not in shown
     assert "Table" not in shown  # only failed resources
 
@@ -381,12 +317,12 @@ def test_a_failure_status_other_than_delete_failed_stops(world: World) -> None:
 
 def test_delete_stack_error_names_the_code_only(world: World) -> None:
     def refuse(**kwargs: Any) -> dict[str, Any]:
-        raise client_error("AccessDenied", f"not allowed on {ALB_BUCKET}", "DeleteStack")
+        raise client_error("AccessDenied", f"not allowed on {LOG_BUCKET}", "DeleteStack")
 
     world.cfn.delete_stack = refuse  # type: ignore[method-assign]
     with pytest.raises(ScriptError) as caught:
         world.run("destroy")
-    assert "AccessDenied" in str(caught.value) and ALB_BUCKET not in str(caught.value)
+    assert "AccessDenied" in str(caught.value) and LOG_BUCKET not in str(caught.value)
 
 
 def test_foundation_is_refused_while_the_app_root_exists(world: World) -> None:
@@ -452,16 +388,15 @@ def test_main_refuses_prod_with_exit_1(world: World, tmp_path: Path, capsys: pyt
 def test_main_scrubs_masked_values_from_errors(
     world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    world.s3.list_error = "AccessDenied"
     world.cfn.fail[APP] = "DELETE_FAILED"
     assert main(world, "--mode", "destroy", tmp_path=tmp_path) == 1
-    assert ALB_BUCKET not in capsys.readouterr().err
+    assert LOG_BUCKET not in capsys.readouterr().err
 
 
 def test_main_unexpected_error_names_only_the_class(
     world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    world.cfn.describe_stacks = lambda **kwargs: (_ for _ in ()).throw(RuntimeError(ALB_BUCKET))  # type: ignore[method-assign]
+    world.cfn.describe_stacks = lambda **kwargs: (_ for _ in ()).throw(RuntimeError(LOG_BUCKET))  # type: ignore[method-assign]
     assert main(world, tmp_path=tmp_path) == 1
     err = capsys.readouterr().err
-    assert "RuntimeError" in err and ALB_BUCKET not in err
+    assert "RuntimeError" in err and LOG_BUCKET not in err

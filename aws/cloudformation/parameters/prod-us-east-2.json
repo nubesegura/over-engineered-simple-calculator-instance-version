@@ -12,9 +12,9 @@
     "MaxSize": "4",
     "CpuTargetPercent": "20",
     "LogRetentionDays": "90",
-    "AlbLogRetentionDays": "90",
     "WebAclArn": "",
-    "CertificateArn": "/oecalc/prod/api-certificate-arn"
+    "CertificateArn": "/oecalc/prod/api-certificate-arn",
+    "AlbLogsBucketName": "/addons/org/elb-logs/bucket-name"
   },
   "Tags": {
     "team-owner": "nube-segura",
