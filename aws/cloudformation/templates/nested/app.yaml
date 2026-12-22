@@ -69,7 +69,7 @@ Parameters:
     AllowedPattern: "^[0-9a-f]{64}$"
   AllowedOrigin:
     Type: String
-    Description: CORS origin of the API ("*" in dev, the web page origin in prod); GitHub environment variable ALLOWED_ORIGIN.
+    Description: CORS origin of the API, the value of the GitHub environment variable ALLOWED_ORIGIN, the web page origin in dev and prod ("*" is accepted outside prod).
     AllowedPattern: "^(\\*|https://[A-Za-z0-9.-]+(:[0-9]+)?)$"
   CognitoUserPoolId:
     Type: String
@@ -1212,23 +1212,23 @@ Resources:
         - {Key: repo-name, Value: over-engineered-simple-calculator-instance-version}
         - {Key: env-type, Value: !Ref EnvType}
 
+  # Standard credit mode: a new t4g instance starts with zero credits (t4g.micro in dev earned about 0.9 per 5 minutes
+  # at low load), so the threshold is low and one hour must breach: a healthy new instance is above 5 after about half
+  # an hour, an exhausted one stays near zero.
   AlarmCreditsLow:
     Type: AWS::CloudWatch::Alarm
-    DependsOn: AutoScalingGroup
     Properties:
       AlarmName: !Sub "alrm-${RegionCode}-oecalc-instance-credits-low-${EnvType}"
-      AlarmDescription: "The lowest CPU credit balance among the instances of this project and environment is below 20 for 15 minutes. Standard credit mode throttles the CPU at zero."
-      Metrics:
-        - Id: credits
-          Label: Lowest CPU credit balance
-          # Scoped by the instance tags the ASG propagates. Task 16.1: prove with one read-only get-metric-data in dev;
-          # fallback if tag filters are unsupported: account-wide query and description "any instance of the account".
-          Expression: !Sub 'SELECT MIN(CPUCreditBalance) FROM SCHEMA("AWS/EC2", InstanceId) WHERE tag."repo-name" = ''over-engineered-simple-calculator-instance-version'' AND tag."env-type" = ''${EnvType}'''
-          Period: 300
-          ReturnData: true
-      EvaluationPeriods: 3
-      DatapointsToAlarm: 3
-      Threshold: 20
+      AlarmDescription: "The lowest CPU credit balance in the Auto Scaling group has been below 5 for 60 minutes. Standard credit mode holds the CPU at the baseline when no credits are left."
+      Namespace: AWS/EC2
+      MetricName: CPUCreditBalance
+      Dimensions:
+        - {Name: AutoScalingGroupName, Value: !Ref AutoScalingGroup}
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 12
+      DatapointsToAlarm: 12
+      Threshold: 5
       ComparisonOperator: LessThanThreshold
       TreatMissingData: notBreaching
       AlarmActions:

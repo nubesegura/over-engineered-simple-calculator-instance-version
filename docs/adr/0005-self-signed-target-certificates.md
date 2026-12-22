@@ -1,6 +1,6 @@
 # ADR 0005: Self-signed certificates between the load balancer and the instances
 
-Status: Proposed (2026-11-12, stage 5 design of spec 001; exception DEV-04 accepted by the owner)
+Status: Accepted (owner approval 2026-11-13). Proposed (2026-11-12, stage 5 design of spec 001; exception DEV-04 accepted by the owner)
 
 ## Context
 

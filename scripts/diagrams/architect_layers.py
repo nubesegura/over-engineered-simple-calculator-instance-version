@@ -81,7 +81,7 @@ d.text(
     18,
     2100,
     70,
-    "<b>Over-engineered calculator, instance backend - layers (us-east-2, dev and prod)</b> - built, not deployed yet.<br>"
+    "<b>Over-engineered calculator, instance backend - layers (us-east-2, dev and prod)</b> - dev deployed and tested 2026-12-22, prod never deployed.<br>"
     "Request path from the browser to the history table, and the platform around it. "
     "Solid arrow: request or data path. Dashed arrow: identity, DNS, event or association. Dashed box: other repository "
     "or an environment-only item.",
@@ -126,6 +126,7 @@ box("owner", 0, 0, "plain", "Owner / operator", "support email, Session Manager"
 box("users", 2, 0, "plain", "Signed-in users", "web page in a browser")
 box("r53", 1, 1, "foreign", "Route 53 weighted alias", "shared-resources repository")
 box("alb", 2, 1, "edge", "Application Load Balancer", "HTTPS 443, TLS 1.3, access logs")
+box("logs", 3, 1, "foreign", "Shared ALB log bucket", "add-ons repository, access logs")
 box("cog", 5, 1, "foreign", "Cognito user pool", "webpage repository, ID token, JWKS")
 box("api", 2, 2, "api", "API process (FastAPI)", "token check, both prefixes, 8443 TLS")
 box("sns", 0, 3, "compute", "SNS alerts topic", "alarms, errors, rollbacks")
@@ -174,6 +175,8 @@ d.edge(
     "switch", "net", V, N, [(CX(7), LT(5) + 27), (CX(3), LT(5) + 27)], num=16, dashed=True, lp=-0.2
 )
 
+d.edge("alb", "logs", (1, 0.5), (0, 0.5), num=17)
+
 LEG_Y = LT(6) + 40
 d.box("legend", 20, LEG_Y, 2100, 340, "", fill="#ffffff", stroke="#232F3E", sw=1, arc=0)
 d.text(
@@ -195,7 +198,9 @@ d.text(
     "[14] A deploy workflow assumes the deploy role and runs change sets: foundation root (data, network), then app root.<br>"
     "[15] Packaged templates and the bundle go to the add-ons artifacts bucket; the foundation outputs reach the app as parameters.<br>"
     "[16] Dev only: the switch removes the NAT gateway and its route at 22:00, recreates them at 08:00 and "
-    "checks them at 08:15 (America/Panama).<br>Nothing is deployed yet.",
+    "checks them at 08:15 (America/Panama).<br>"
+    "[17] The load balancer writes its access logs to the shared add-ons bucket.<br>"
+    "Dev was deployed from these templates and tested end to end on 2026-12-22; prod has never been deployed.",
     fs=13,
 )
 d.text(
@@ -213,7 +218,8 @@ d.text(
     "target healthy; a missing signal rolls back and emails.<br>"
     "Outbound: one NAT gateway per environment (AZ a) to the AWS endpoints and the Cognito keys; S3 and DynamoDB through "
     "gateway endpoints. Prod: single NAT gateway. Dev: calculations fail 22:00-08:00 (path-dependent alarms muted).<br>"
-    "Encryption: customer managed key on table, queues, topic, backups and the prod log groups, flow logs included.<br>"
+    "Encryption: customer managed key on table, history and events queues, topic, backups and the prod log groups, flow logs "
+    "included (NAT switch DLQ: SSE-SQS). The VPC default security group has no rules.<br>"
     "Prod: a stack policy denies replacing or deleting the table, key and backup vault. Destroy exists for dev only.<br>"
     "The components view (architect_components.drawio) shows the same system as AWS resources in the account, VPC and subnets.",
     fs=13,

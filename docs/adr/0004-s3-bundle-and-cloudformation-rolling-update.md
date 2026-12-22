@@ -1,6 +1,6 @@
 # ADR 0004: Verified S3 bundle and CloudFormation rolling update without 5xx
 
-Status: Proposed (2026-11-12, stage 5 design of spec 001; mechanism chosen by the owner, zero-5xx details from the design review).
+Status: Accepted (owner approval 2026-11-13). Proposed (2026-11-12, stage 5 design of spec 001; mechanism chosen by the owner, zero-5xx details from the design review).
 Revised 2026-11-13: instance maintenance policy removed, artifacts bucket name from a GitHub variable, dev deploy versus 22:00.
 
 ## Context
@@ -55,7 +55,7 @@ refresh started by the pipeline: not chosen, the owner chose the rolling update 
 
 ## Amendment (2026-12-22)
 
-As built (spec 004, not deployed yet): the artifacts bucket name is read at run time from the SSM parameter
+As built (spec 004; deployed to `dev` on 2026-12-22, `prod` never): the artifacts bucket name is read at run time from the SSM parameter
 `/addons/org/sam-artifacts/bucket-name`, which replaces the `ARTIFACTS_BUCKET_NAME` GitHub variable (backlog IB-05). The bundle
 is built on an x86 runner with aarch64 wheels, not on an arm64 runner. Packaged nested templates and the switch function go
 under `over-engineered-simple-calculator-instance-version/sam/<env>/`, outside the `<env>/` prefix the instances read.

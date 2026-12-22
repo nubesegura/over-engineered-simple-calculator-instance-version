@@ -1,6 +1,6 @@
 # ADR 0007: One managed NAT gateway per environment, removed at night in dev
 
-Status: Proposed (2026-11-12, stage 5 design of spec 001; supersedes ADR 0002). Revised 2026-11-13: switch contract, ordering and
+Status: Accepted (owner approval 2026-11-13). Proposed (2026-11-12, stage 5 design of spec 001; supersedes ADR 0002). Revised 2026-11-13: switch contract, ordering and
 08:15 check after the design re-check; owner decisions DEV-07 (single prod NAT gateway) and DEV-08 (egress on 443).
 
 ## Context
@@ -68,8 +68,14 @@ dev USD 80, prod USD 115 per month. The owner accepts a dev outage at night (DEV
 
 ## Amendment (2026-12-22)
 
-As built (spec 004, [ADR 0009](0009-two-root-stacks.md), not deployed yet): the switch belongs to the nested `NetworkStack` of
+As built (spec 004, [ADR 0009](0009-two-root-stacks.md); deployed to `dev` on
+2026-12-22, `prod` never): the switch belongs to the nested `NetworkStack` of
 the foundation root and deployments run foundation first, then app. The deploy script, not a CLI call in the workflow, invokes
 `on` synchronously: in dev before the foundation change set when the foundation exists, and again before the app change set.
 The script calls the switch with the standard client retries (up to 5 retries after the first attempt, only on lost
 connections or timeouts, throttling or service errors; the actions are idempotent). This replaces the "no retry" of the decision.
+
+## Amendment (2026-12-22, stack layout)
+
+As built, where this ADR says the network stack is redeployed, the network is now the nested `NetworkStack` of the foundation
+root, see [ADR 0009](0009-two-root-stacks.md).

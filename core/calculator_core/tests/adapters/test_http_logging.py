@@ -76,6 +76,7 @@ def test_a_successful_request_logs_received_and_sent_with_the_request_id(
     assert lines[0]["path"] == "/api/v1/add"
     assert lines[0]["body"] == '{"a": 1, "b": 2}'
     assert lines[1]["status"] == 200
+    assert (lines[1]["method"], lines[1]["path"]) == ("POST", "/api/v1/add")
     assert {"timestamp", "level", "logger"} <= set(lines[0])
     _assert_no_leak(logs)
 
@@ -193,6 +194,107 @@ def test_every_line_is_valid_json_with_the_id_for_all_outcomes(
     lines = logs.lines()
     assert len(lines) >= 8
     assert all(line["request_id"] for line in lines)
+
+
+def test_the_response_line_of_a_404_names_only_the_method_and_a_bounded_path(
+    harness: Harness, logs: LogCapture
+) -> None:
+    path = "/x%0d%0aFAKE/password=hunter2,/" + "a" * 3000
+
+    harness.client.get(f"{path}?probe=query-value", headers={**AUTH_HEADERS, "Host": "evil/h?x"})
+
+    (sent,) = logs.lines()
+    assert len(logs.raw().splitlines()) == 1
+    assert (sent["message"], sent["method"], sent["status"]) == ("Response sent", "GET", 404)
+    assert sent["path"].startswith("/x\r\nFAKE/password=[REDACTED]")
+    assert len(sent["path"]) == 200
+    assert "query" not in sent
+    _assert_no_leak(logs, "query-value", "hunter2", "evil")
+
+
+def test_a_logged_exception_keeps_types_and_frames_on_one_line_without_message_text(
+    logs: LogCapture,
+) -> None:
+    try:
+        try:
+            raise KeyError("operand-12345")
+        except KeyError as error:
+            raise ExceptionGroup("password=hunter2", [ValueError("claim-value")]) from error
+    except ExceptionGroup:
+        logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
+
+    (line,) = logs.lines()
+    assert len(logs.raw().splitlines()) == 1
+    assert [item["type"] for item in line["exception"]] == [
+        "ExceptionGroup",
+        "KeyError",
+        "ValueError",
+    ]
+    assert line["exception"][0]["frames"][0].startswith("test_http_logging.py:")
+    for text in ("operand-12345", "hunter2", "claim-value"):
+        assert text not in logs.raw()
+
+
+def test_a_token_crossing_the_path_limit_is_redacted_before_the_cut(
+    harness: Harness, logs: LogCapture
+) -> None:
+    harness.client.get("/" + "a" * 190 + "/eyJhbGciOi.eyJzdWIiOi." + "s" * 100)
+
+    assert "eyJ" not in logs.raw()
+
+
+@pytest.mark.parametrize("token", ["eyJhbGciOi.eyJzdWIiOi", "eyJhbGciOi.eyJzdWIiOi.c2ln"])
+def test_a_token_is_redacted_with_or_without_its_second_dot(logs: LogCapture, token: str) -> None:
+    text = "keyJson.load of eyJ in file.name, version 1.2.3"
+
+    logging.getLogger("calculator_core").info("%s %s", text, token)
+
+    assert logs.messages() == [f"{text} [REDACTED]"]
+
+
+def test_a_method_or_path_that_is_not_text_is_written_as_is(logs: LogCapture) -> None:
+    logging.getLogger("calculator_core").info("odd", extra={"method": 5, "path": None})
+
+    assert (logs.lines()[0]["method"], logs.lines()[0]["path"]) == (5, None)
+
+
+@pytest.mark.parametrize(
+    ("suppress", "types"), [(False, ["ValueError", "KeyError"]), (True, ["ValueError"])]
+)
+def test_the_implicit_context_is_followed_unless_suppressed(
+    logs: LogCapture, suppress: bool, types: list[str]
+) -> None:
+    try:
+        try:
+            raise KeyError("first")
+        except KeyError:
+            if suppress:
+                raise ValueError("second") from None
+            raise ValueError("second")  # noqa: B904 - the implicit context is under test
+    except ValueError:
+        logging.getLogger("calculator_core").exception("failed")
+
+    assert [item["type"] for item in logs.lines()[0]["exception"]] == types
+
+
+def test_a_cut_exception_chain_says_so(logs: LogCapture) -> None:
+    error: Exception = KeyError("root")
+    for _ in range(12):
+        wrapper = ValueError("wrapper")
+        wrapper.__cause__ = error
+        error = wrapper
+
+    logging.getLogger("calculator_core").error("failed", exc_info=error)
+
+    described = logs.lines()[0]["exception"]
+    assert len(described) == 11
+    assert described[-1] == {"type": "...truncated", "frames": []}
+
+
+def test_logging_an_exception_outside_an_except_block_adds_no_field(logs: LogCapture) -> None:
+    logging.getLogger("calculator_core").error("No active exception", exc_info=True)
+
+    assert "exception" not in logs.lines()[0]
 
 
 def test_log_level_applies_to_application_loggers_only() -> None:

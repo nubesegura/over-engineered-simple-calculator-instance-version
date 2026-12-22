@@ -1,6 +1,7 @@
 # Technical documentation
 
-**Not deployed yet.** The code, templates and workflows exist and are checked offline; no behaviour in AWS is proven.
+`dev` was deployed from these templates and tested end to end on 2026-12-22; `prod` has never been deployed. What that did not
+exercise is listed under [Known limits](#known-limits).
 
 ## Code layout
 
@@ -25,13 +26,14 @@ an x86 runner and downloaded by the instance, which refuses a different SHA-256
 one-day self-signed certificate on a tmpfs, writes `/etc/calc/calc.env`, starts both services and signals CloudFormation only
 after the load balancer reports the target healthy. No secret is in user data or in the environment file.
 
-Settings read by the services (a missing or invalid one stops the process): `ENVIRONMENT`, `BACKEND_NAME`, `ALLOWED_ORIGIN`,
+Settings read by the services (an invalid setting, or a missing one without a default, stops the process): `ENVIRONMENT`, `BACKEND_NAME`, `ALLOWED_ORIGIN`,
 `COGNITO_USER_POOL_ID`, `COGNITO_APP_CLIENT_ID`, `LOG_LEVEL`, `AWS_REGION`, `HISTORY_TABLE_NAME`, `HISTORY_INDEX_NAME`,
 `EVENT_BUS_NAME`, `HEARTBEAT_FILE`, `TLS_CERTIFICATE_FILE`, `TLS_KEY_FILE` (API), `HISTORY_QUEUE_URL`,
 `AUTOSCALING_GROUP_NAME`, `LIFECYCLE_HOOK_NAME` (worker), `OTEL_SDK_DISABLED`, `OTEL_TRACES_SAMPLER_ARG` (traces, prod only).
 
 Logs are JSON lines with an allow-list of fields; tokens and headers are not written. Request bodies and queries are written,
-cut at 2000 characters. Traces go from the API to the CloudWatch agent (prod, 5 % sample).
+cut at 2000 characters. The `Response sent` line carries the method, the path and the status. A logged exception is written as its
+types and frames, never its text. Traces go from the API to the CloudWatch agent (prod, 5 % sample).
 
 ## Local checks
 
@@ -54,7 +56,7 @@ Non-secret values per environment are in `aws/cloudformation/parameters/<env>-us
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `ci.yml`, `aws-ci.yml` | pull requests; called by the deploy workflows (`aws-ci.yml` also on pushes) | Jobs of `ci_local.sh` |
+| `ci.yml`, `aws-ci.yml` | `ci.yml`: pull requests and called by the deploy workflows; `aws-ci.yml`: only called by `ci.yml` | Jobs of `ci_local.sh` |
 | `custom-rules-scan.yml` | pushes and pull requests to `develop` and `main` | Organization custom Checkov rules at a pinned commit |
 | `security-scan.yml` | pushes, pull requests, weekly, manual | pip-audit, Snyk when enabled, gitleaks, Dependabot coverage, drift of generated files |
 | `deploy-dev.yml` | manual (`deploy`, `review-only`, `evidence`), or push to `develop` when `DEPLOY_ON_PUSH` is `true` | `ci`, then `deploy.yml` |
@@ -116,7 +118,9 @@ with real values, repository variable `DEPLOY_ON_PUSH` not `true` until the firs
 3. Deploy, outside the same window: `gh workflow run deploy-dev.yml --ref develop -f mode=deploy`.
 4. Confirm the SNS subscription from the e-mail; alarms are not delivered before that.
 5. Check the smoke test, the instance signal and the alarms.
-6. To publish the DNS alias, deploy shared-resources (weight 0 until the owner raises it).
+6. To publish the DNS alias: deploy shared-resources (it publishes the DNS contract, weight 0 until the owner raises it), then
+   add the weighted record to the records file of this project in the DNS repository (pull request, merge to plan, apply).
+   shared-resources does not create the record by itself.
 
 ### First prod foundation creation rolls back
 
@@ -156,15 +160,114 @@ aws ssm start-session --target <instance-id> --document-name ssmd-useast2-oecalc
 
 ### Destroy dev
 
-1. Confirm that the weight of this backend (`API_WEIGHT_INSTANCE`) is 0 in shared-resources and applied there. The workflow
-   does not check it.
-2. `gh workflow run destroy-dev.yml --ref develop -f mode=plan` and read the list.
-3. `gh workflow run destroy-dev.yml --ref develop -f mode=destroy -f confirm=over-engineered-simple-calculator-instance-version`.
+The destroy deletes the load balancer. Traffic must have left it first; the workflow checks neither the weights nor the DNS.
+
+1. Move the traffic in shared-resources: set `API_WEIGHT_INSTANCE` to 0 and give a healthy backend a weight above 0 (variables
+   of its GitHub `dev` environment), then run its `dev` deployment. This publishes the DNS contract only; nothing changes in DNS.
+2. In the DNS repository, edit `records/over-engineered-simple-calculator/dev.yaml`: apply the new weights and remove the record
+   with `set_identifier: instance`. Open a pull request, merge it (plan), read the plan and run the apply workflow.
+3. Wait some minutes and check that `api.<web-domain>` no longer resolves to this load balancer:
+
+   ```bash
+   aws elbv2 describe-load-balancers --names alb-useast2-oecalc-instance-dev --query 'LoadBalancers[0].DNSName' \
+     --output text --region us-east-2 --profile <dev-profile>
+   dig +short <load-balancer-dns-name>
+   dig +short api.<web-domain>
+   curl -s -o /dev/null -w '%{http_code}\n' https://api.<web-domain>/api/instance/v1/health
+   ```
+
+   The two address lists must have nothing in common and the last command must not print `200` (only this backend serves that
+   path).
+4. `gh workflow run destroy-dev.yml --ref develop -f mode=plan` and read the list.
+5. `gh workflow run destroy-dev.yml --ref develop -f mode=destroy -f confirm=over-engineered-simple-calculator-instance-version`.
    It turns the NAT off, deletes the app root, then the foundation root, and lists leftovers by tag.
-4. The load balancer access logs stay in the shared add-ons bucket (never emptied from here); its lifecycle removes them.
-5. The dev KMS key remains pending deletion for 7 days.
+   `DEPLOY_ON_PUSH` must not be `true`: the next push to `develop` would create the environment again.
+6. The load balancer access logs stay in the shared add-ons bucket (never emptied from here); its lifecycle removes them. The
+   instance bundles and packaged templates also stay, in the add-ons artifacts bucket.
+7. The dev KMS key remains pending deletion for 7 days.
+8. Run the `dev` deployment of shared-resources again (manual run, reviewed), so that its DNS contract no longer lists `instance`.
 
 Prod has no destroy workflow. The table and the load balancer have deletion protection and the key and vault are retained.
+
+### Instance replacement
+
+Not exercised. The Auto Scaling group replaces an instance that fails the load balancer health check. To replace one by hand (in
+dev between 08:00 and 22:00, with a single instance the API is down until the new one is healthy):
+
+```bash
+aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names asg-useast2-oecalc-instance-<env> \
+  --query 'AutoScalingGroups[0].Instances[].[InstanceId,HealthStatus,LifecycleState]' --output table \
+  --region us-east-2 --profile <profile>
+aws autoscaling terminate-instance-in-auto-scaling-group --instance-id <instance-id> \
+  --no-should-decrement-desired-capacity --region us-east-2 --profile <profile>
+```
+
+The drain hook gives the worker 90 s. The new instance downloads the bundle named in the launch template, so that object must
+still exist in the artifacts bucket; if it does not, deploy again.
+
+### Rollback
+
+Not exercised. A failed rolling update is rolled back by CloudFormation to the previous launch template and bundle, and the app
+rollback rule mails the alerts topic. To return to an earlier version after a successful deploy, revert the commit through a
+pull request and deploy the branch (`develop`: `gh workflow run deploy-dev.yml --ref develop -f mode=deploy`; `main`:
+`gh workflow run deploy-prod.yml --ref main`). If a root stays in `UPDATE_ROLLBACK_FAILED`, read the events, fix the cause and
+resume the rollback:
+
+```bash
+aws cloudformation describe-stack-events --stack-name stk-useast2-oecalc-instance-app-<env> --region us-east-2 --profile <profile>
+aws cloudformation continue-update-rollback --stack-name stk-useast2-oecalc-instance-app-<env> --region us-east-2 --profile <profile>
+```
+
+### Dead-letter redrive
+
+Not exercised. Read the worker log and fix the cause first. History dead-letter queue (messages are kept 14 days; a calculation
+that is already stored is not written twice):
+
+```bash
+aws sqs get-queue-url --queue-name sqs-useast2-oecalc-instance-history-dlq-<env> --region us-east-2 --profile <profile>
+aws sqs get-queue-attributes --queue-url <dlq-url> --attribute-names QueueArn ApproximateNumberOfMessages \
+  --region us-east-2 --profile <profile>
+aws sqs start-message-move-task --source-arn <dlq-arn> --region us-east-2 --profile <profile>
+aws sqs list-message-move-tasks --source-arn <dlq-arn> --region us-east-2 --profile <profile>
+```
+
+The events dead-letter queue has no source queue to move back to. For calculation events, replay the time window from the
+archive `evba-useast2-oecalc-instance-<env>` (kept 14 days in dev, 30 in prod) to the calculations rule only:
+
+```bash
+aws events start-replay --replay-name <replay-name> --event-source-arn <archive-arn> \
+  --event-start-time <utc-start> --event-end-time <utc-end> \
+  --destination '{"Arn":"<event-bus-arn>","FilterArns":["<calculations-rule-arn>"]}' --region us-east-2 --profile <profile>
+aws events describe-replay --replay-name <replay-name> --region us-east-2 --profile <profile>
+```
+
+### Maximum capacity reached
+
+Not exercised. The `at-max` alarm means the group has run at its maximum (dev 2, prod 4) for 15 minutes. Read the recent scaling
+activity and the load balancer request count and instance CPU to decide whether the load is expected:
+
+```bash
+aws autoscaling describe-scaling-activities --auto-scaling-group-name asg-useast2-oecalc-instance-<env> --max-items 10 \
+  --region us-east-2 --profile <profile>
+```
+
+The maximum is the cost guard. If it must go up, change the capacity as below, with the owner's
+approval of the cost ([cost drivers](architecture.md#cost-drivers-us-east-2-on-demand)).
+
+### Changing capacity limits
+
+Not exercised. Change the values in `aws/cloudformation/parameters/<env>-us-east-2.json`, merge through a pull request and
+deploy. Do not change the group by hand: it creates drift.
+
+| Parameter | Allowed values |
+|---|---|
+| `MinSize` | 1 to 3; prod 2 or 3 |
+| `MaxSize` | 2 to 4, larger than `MinSize` |
+| `InstanceType` | `t4g.micro`, `t4g.small` (replaces the instances) |
+| `CpuTargetPercent` | 5 to 70 |
+
+Values outside these ranges need the parameter limits changed in `templates/root-app.yaml` and `templates/nested/app.yaml`. The
+target of 1,000 requests per instance is written in `templates/nested/app.yaml`.
 
 ## Troubleshooting
 
@@ -182,8 +285,9 @@ Prod has no destroy workflow. The table and the load balancer have deletion prot
 
 ## Known limits
 
-- Nothing is proven in a running environment: the NAT switch, the mute rule, the rolling update and its rollback, the
-  stack policies and the CPU credit alarm query (tag filters) still need a dev deployment.
+- Not exercised by the dev deployment of 2026-12-22: a full dev night cycle, the rolling update and its rollback, the
+  rehearsal of the nested stack policies, the CPU credit alarm (replaced after that deployment) and the delivery of an alarm e-mail. The NAT
+  switch (`on` at creation) and the night mute rule (scheduled) were checked.
 - One NAT gateway per environment; if AZ a fails in prod, calculations fail until it returns. A temporary manual gateway in the
   other zone is an owner-authorized option ([ADR 0007](adr/0007-nat-gateway-outbound-path-and-dev-night-schedule.md)).
 - The rollback e-mail rule watches the app root; for the foundation root, read the workflow result.

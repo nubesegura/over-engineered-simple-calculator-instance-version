@@ -763,6 +763,25 @@ def test_nat_switch_may_read_the_network_stack_it_is_told_about(templates: dict[
     assert any(r["Fn::Sub"].endswith(f":stack/${{{ref}}}/*") for r in allowed)
 
 
+def test_credits_alarm_reads_the_group_metric_and_tolerates_a_new_instance(templates: dict[str, Any]) -> None:
+    alarm = templates["nested/app"]["Resources"]["AlarmCreditsLow"]["Properties"]
+    assert (alarm["MetricName"], alarm["Dimensions"][0]["Name"], alarm["Threshold"], alarm["EvaluationPeriods"]) == (
+        "CPUCreditBalance",
+        "AutoScalingGroupName",
+        5,
+        12,
+    )
+
+
+def test_nat_switch_has_256_mb(templates: dict[str, Any]) -> None:
+    assert templates["nested/network"]["Resources"]["SwitchFunction"]["Properties"]["MemorySize"] == 256
+
+
+def test_nat_switch_custom_resource_token_does_not_follow_function_changes(templates: dict[str, Any]) -> None:
+    custom = templates["nested/network"]["Resources"]["NatSwitchCustomResource"]
+    assert "Fn::Sub" in custom["Properties"]["ServiceToken"] and "SwitchFunction" in custom["DependsOn"]
+
+
 def test_nat_switch_request_tags_condition_only_the_new_gateway(templates: dict[str, Any]) -> None:
     policies = templates["nested/network"]["Resources"]["SwitchRole"]["Properties"]["Policies"]
     creates = [

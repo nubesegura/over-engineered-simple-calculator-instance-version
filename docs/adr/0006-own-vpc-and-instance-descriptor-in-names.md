@@ -1,6 +1,6 @@
 # ADR 0006: Own VPC and the `instance` descriptor in every resource name
 
-Status: Proposed (2026-11-12, stage 5 design of spec 001)
+Status: Accepted (owner approval 2026-11-13). Proposed (2026-11-12, stage 5 design of spec 001)
 
 ## Context
 
@@ -24,3 +24,8 @@ constitution would collide. The network must be its own stack with a range from 
 - New acronyms to add to the team table: `asgh` (Auto Scaling lifecycle hook) and `almr` (CloudWatch alarm mute rule). `eigw` is
   no longer needed (ADR 0002 superseded).
 - The constitution example `tb-useast2-oecalc-history-dev` needs a patch amendment.
+
+## Amendment (2026-12-22, stack layout)
+
+As built, the three stacks listed in the decision were replaced by two root stacks per environment (foundation and app), see
+[ADR 0009](0009-two-root-stacks.md). Names and network are unchanged.

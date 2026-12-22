@@ -1,6 +1,6 @@
 # ADR 0003: Graviton burstable instances, Amazon Linux 2023 and target tracking
 
-Status: Proposed (2026-11-12, stage 5 design of spec 001; sizes and credit mode chosen by the owner)
+Status: Accepted (owner approval 2026-11-13). Proposed (2026-11-12, stage 5 design of spec 001; sizes and credit mode chosen by the owner)
 
 ## Context
 
