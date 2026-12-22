@@ -65,7 +65,7 @@ Resources without a name property carry the name in the `Name` tag. Every taggab
 | `HistoryDlq`, `HistoryDlqPolicy` | `AWS::SQS::Queue`, `QueuePolicy` | `sqs-useast2-oecalc-instance-history-dlq-<env>` | Failed messages, 14 days; TLS only | same |
 | `EventsDlq`, `EventsDlqPolicy` | `AWS::SQS::Queue`, `QueuePolicy` | `sqs-useast2-oecalc-instance-events-dlq-<env>` | Undeliverable events, 14 days; senders: the rules of this stack and the two default-bus rules of the app stack; TLS only | prod adds the backup rule |
 | `AlertsTopic`, `AlertsTopicPolicy` | `AWS::SNS::Topic`, `TopicPolicy` | `sns-useast2-oecalc-instance-alerts-<env>` | Alarms, internal errors, backup failures; encrypted; TLS only | prod adds the backup rule |
-| `AlertsEmailSubscription` | `AWS::SNS::Subscription` | - | E-mail to the `SupportEmail` parameter (`NoEcho`); the recipient must confirm | same |
+| `AlertsEmailSubscription` | `AWS::SNS::Subscription` | - | In the foundation root: e-mail to the `SupportEmail` parameter (`NoEcho`); the recipient must confirm | same |
 
 ### Foundation root: `NetworkStack` (`nested/network.yaml`)
 
