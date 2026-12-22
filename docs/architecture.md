@@ -91,6 +91,9 @@ Resources without a name property carry the name in the `Name` tag. Every taggab
 | `NatSwitchCustomResource` | `Custom::NatSwitch` | - | Create = `on`, delete = `off`, update = nothing | dev only |
 | `NatOnSchedule`, `NatCheckSchedule`, `NatOffSchedule` | `AWS::Scheduler::Schedule` | `evs-useast2-oecalc-instance-nat-on-dev`, `...-nat-check-dev`, `...-nat-off-dev` | 08:00, 08:15, 22:00 `America/Panama`; retry 2; switch DLQ | dev only |
 
+In both environments the deploy removes every ingress and egress rule of the VPC default security group and tags it
+`sgp-useast2-oecalc-instance-default-<env>`.
+
 ### App root: `AppStack` (`nested/app.yaml`)
 
 | Logical ID | Type | Name | Purpose and settings | Dev / prod |

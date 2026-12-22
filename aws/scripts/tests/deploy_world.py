@@ -189,6 +189,30 @@ class FakeLambdaClient:
         return response
 
 
+class FakeEc2:
+    """The default security group of the VPC, with the rules AWS creates it with."""
+
+    def __init__(self, events: list[str] | None = None) -> None:
+        self.events = events if events is not None else []
+        self.rules = [{"SecurityGroupRuleId": f"sgr-{n}", "IsEgress": n == 2} for n in (1, 2)]
+
+    def describe_security_groups(self, **kwargs: Any) -> dict[str, Any]:
+        vpc = kwargs["Filters"][0]["Values"][0]
+        return {"SecurityGroups": [{"GroupId": "sg-0fakedefault", "GroupName": "default", "VpcId": vpc}]}
+
+    def describe_security_group_rules(self, **kwargs: Any) -> dict[str, Any]:
+        return {"SecurityGroupRules": list(self.rules)}
+
+    def revoke_security_group_ingress(self, **kwargs: Any) -> None:
+        self.events.append("revoke")
+        self.rules = [r for r in self.rules if r["SecurityGroupRuleId"] not in kwargs["SecurityGroupRuleIds"]]
+
+    revoke_security_group_egress = revoke_security_group_ingress
+
+    def create_tags(self, **kwargs: Any) -> None:
+        self.tags = {tag["Key"]: tag["Value"] for tag in kwargs["Tags"]}
+
+
 class World:
     """All the fakes of one deploy, the ordered event log and the injected collaborators."""
 
@@ -204,12 +228,15 @@ class World:
             self.cfn.outputs["SwitchFunctionName"] = "fnc-useast2-oecalc-instance-natswitch-dev"
         self.lam = FakeLambdaClient(self.events)
         self.ssm = FakeSsm()
+        self.ec2 = FakeEc2(self.events)
         self.guard_refusal: str | None = None
         self.tmp_path = tmp_path
         self.sleeps: list[float] = []
         self.packaged: list[str] = []
         self.bundle_calls: list[str] = []
-        self.factory = FakeFactory(cloudformation=self.cfn, s3=object(), ssm=self.ssm, **{"lambda": self.lam})
+        self.factory = FakeFactory(
+            cloudformation=self.cfn, s3=object(), ssm=self.ssm, ec2=self.ec2, **{"lambda": self.lam}
+        )
 
     # collaborators injected into deploy() ------------------------------------------------------
     def packager(self, env: str, root: str, **kwargs: Any) -> cfn_package.PackageResult:

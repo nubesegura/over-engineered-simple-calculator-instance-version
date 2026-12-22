@@ -81,7 +81,7 @@ Order of `cfn_deploy.py deploy` (after `sam build` of both roots and the front c
 3. Dev, if the foundation exists: switch the NAT on.
 4. Foundation change set with nested stacks, guard, integrity check, execute (skipped if empty).
 5. Prod: set the stack policies and read them back.
-6. Read the foundation outputs; dev: switch the NAT on.
+6. Read the foundation outputs; remove every rule of the VPC default security group and tag it; dev: switch the NAT on.
 7. App change set with those outputs, guard, execute.
 
 Stack status decides the action: missing means create; a completed status means update; `ROLLBACK_COMPLETE` means delete and

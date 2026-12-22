@@ -10,7 +10,8 @@
 4. foundation change set (`IncludeNestedStacks`), integrity check of the nested templates, change set guard
    (`cfn_guard`) and execution; an empty change set is skipped;
 5. read of the foundation outputs, masked before any other use; prod only: the stack policies of the registry
-   (`prodStackPolicies`) are set on the root and on the nested stacks it lists, each one read back;
+   (`prodStackPolicies`) are set on the root and on the nested stacks it lists, each one read back; then, in both
+   environments, every rule of the VPC default security group is removed and the group is tagged (VPC-02);
 6. dev only: NAT on again (idempotent; the first create of the network turns it on by itself);
 7. app change set with the outputs as typed parameters (always created: an unchanged app yields an empty change
    set, a changed output or bundle yields changes), guard, execution.
@@ -512,6 +513,36 @@ def read_outputs(cfn: Any, root: _Root, expected: Sequence[str], masker: Masker)
     return values
 
 
+def lock_default_security_group(ec2: Any, vpc_id: str, name: str, tags: Mapping[str, str]) -> str:
+    """Remove every rule of the VPC default security group and tag it (control VPC-02). Idempotent."""
+    wanted = [{"Name": "vpc-id", "Values": [vpc_id]}, {"Name": "group-name", "Values": ["default"]}]
+    try:
+        groups = ec2.describe_security_groups(Filters=wanted).get("SecurityGroups", [])
+        if len(groups) != 1 or groups[0].get("GroupName") != "default" or groups[0].get("VpcId") != vpc_id:
+            raise ScriptError("cannot lock the default security group: exactly one is expected in the VPC")
+        group_id = groups[0]["GroupId"]
+        rules: list[dict[str, Any]] = []
+        arguments: dict[str, Any] = {"Filters": [{"Name": "group-id", "Values": [group_id]}]}
+        while True:
+            page = ec2.describe_security_group_rules(**arguments)
+            rules.extend(page.get("SecurityGroupRules", []))
+            if not page.get("NextToken"):
+                break
+            arguments["NextToken"] = page["NextToken"]
+        ingress = [rule["SecurityGroupRuleId"] for rule in rules if not rule["IsEgress"]]
+        egress = [rule["SecurityGroupRuleId"] for rule in rules if rule["IsEgress"]]
+        if ingress:
+            ec2.revoke_security_group_ingress(GroupId=group_id, SecurityGroupRuleIds=ingress)
+        if egress:
+            ec2.revoke_security_group_egress(GroupId=group_id, SecurityGroupRuleIds=egress)
+        labels = [{"Key": key, "Value": value} for key, value in {"Name": name, **tags}.items()]
+        ec2.create_tags(Resources=[group_id], Tags=labels)
+    except (ClientError, BotoCoreError, KeyError) as exc:
+        label = aws_error(exc) if isinstance(exc, ClientError | BotoCoreError) else "KeyError"
+        raise ScriptError(f"cannot lock the default security group: {label}") from exc
+    return f"default security group locked: {len(ingress)} ingress and {len(egress)} egress rules removed"
+
+
 def nat_on(lambda_client: Any, env: str, outputs: Mapping[str, str], emit: Emit) -> bool:
     """Invoke the NAT switch with action `on` (dev only; prod has no switch). True when it ran.
 
@@ -834,9 +865,14 @@ def deploy(
     check_rehearsal_gate(env, environ)
     built = step()
     _nat_before_foundation(foundation, services)
-    result.executed["foundation"], _ = _run_root(
-        foundation, _foundation_assembly(env, services), services, summary, review=False
-    )
+    assemblies: list[Assembly] = []  # kept for the tags and the region code of the default security group
+    make_foundation = _foundation_assembly(env, services)
+
+    def keep(bucket: str) -> Assembly:
+        assemblies.append(make_foundation(bucket))
+        return assemblies[-1]
+
+    result.executed["foundation"], _ = _run_root(foundation, keep, services, summary, review=False)
     cfn = factory("cloudformation", foundation.region)
     if env == "prod":
         hardened = harden_prod(cfn, foundation, registry, aws_root, hide, sleep)
@@ -844,6 +880,10 @@ def deploy(
         for line in hardened:
             emit(line)
     outputs = read_outputs(cfn, foundation, registry["roots"]["foundation"]["outputs"], hide)
+    name = f"sgp-{assemblies[0].parameters['RegionCode']}-oecalc-instance-default-{env}"
+    ec2 = factory("ec2", foundation.region)
+    summary.append(lock_default_security_group(ec2, outputs["VpcId"], name, assemblies[0].tags))
+    emit(summary[-1])
     if nat_on(factory("lambda", foundation.region), env, outputs, emit):
         summary.append("NAT switch: gateway on before the app change set")
     make = _app_assembly(env, services, outputs, built)

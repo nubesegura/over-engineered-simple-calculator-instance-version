@@ -266,9 +266,33 @@ def test_review_only_creates_and_deletes_the_change_sets_and_executes_nothing(wo
     assert world.events.count("delete_change_set:foundation") == 1
     assert world.events.count("delete_change_set:app") == 1
     assert not [e for e in world.events if e.startswith("policy:")]
+    assert len(world.ec2.rules) == 2 and "revoke" not in world.events
     assert any(line.startswith("foundation: Add DataStack") for line in result.summary)
     assert "foundation: Add: " not in " ".join(result.summary)
     assert any("DataStack: Add KeyProd AWS::KMS::Key replacement=False" in line for line in result.summary)
+
+
+def test_the_deploy_empties_the_default_security_group_once(world: World, aws_tree: Path) -> None:
+    first = run_deploy(world, aws_tree)
+    assert "default security group locked: 1 ingress and 1 egress rules removed" in first.summary
+    assert world.ec2.rules == []
+    assert world.ec2.tags["Name"] == "sgp-useast2-oecalc-instance-default-dev" and len(world.ec2.tags) == 6
+    assert subsequence(world.events, ["execute:foundation", "revoke", "create_change_set:app"])
+    second = run_deploy(world, aws_tree)
+    assert "default security group locked: 0 ingress and 0 egress rules removed" in second.summary
+    assert world.events.count("revoke") == 2
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [[], [{"GroupName": "other", "VpcId": "vpc-1"}], [{"GroupName": "default", "VpcId": "vpc-2"}]],
+    ids=["none", "not-default", "other-vpc"],
+)
+def test_an_unexpected_group_is_refused_untouched(world: World, groups: list[dict[str, str]]) -> None:
+    world.ec2.describe_security_groups = lambda **_: {"SecurityGroups": groups}  # type: ignore[method-assign]
+    with pytest.raises(ScriptError, match="exactly one is expected"):
+        cfn_deploy.lock_default_security_group(world.ec2, "vpc-1", "name", {})
+    assert "revoke" not in world.events and not hasattr(world.ec2, "tags")
 
 
 def test_review_only_before_the_first_create_says_the_app_cannot_be_built_and_deletes_the_shell(
