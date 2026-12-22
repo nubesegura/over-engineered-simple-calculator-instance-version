@@ -9,8 +9,8 @@ is ISSUED; (5) the Cognito values are present in the environment (`COGNITO_USER_
 presence only, never printed); (6) the names of `mustNotExist` are free, checked only while the root stack that
 creates them does not exist; (7) dev: no start between 21:50 and 22:10 America/Panama (the NAT gateway goes off at
 22:00); (8) prod: the nested stack policy rehearsal is recorded (`PROD_NESTED_POLICY_REHEARSAL`).
-`--deploy` (absent in destroy mode, which skips checks (4) and (5)): the SAM artifacts bucket named by SSM
-resolves, belongs to the verified account and lives in
+`--deploy` (absent in destroy mode, which skips checks (4) and (5)): the SAM artifacts bucket and the shared load
+balancer log bucket named by SSM resolve, belong to the verified account and live in
 us-east-2, and `ALLOWED_ORIGIN` and `API_HOST_NAME` are present. `--require-secrets`: `ROLE_ARN` and
 `AWS_ACCOUNT_ID` are set and well formed. Every check runs even after a failure; exit code 0 when every check passes,
 1 otherwise.
@@ -28,6 +28,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -211,8 +212,8 @@ def _bucket_problem(factory: ClientFactory, account: str, bucket: str) -> str | 
     return None
 
 
-def check_artifacts_bucket(factory: ClientFactory, account: str, parameter: str, masker: Masker) -> None:
-    """The artifacts bucket of the account (the name is masked and never printed)."""
+def check_addons_bucket(factory: ClientFactory, account: str, parameter: str, masker: Masker) -> None:
+    """A bucket of the account add-ons named by SSM (the name is masked and never printed)."""
     try:
         bucket = str(factory("ssm", BUCKET_REGION).get_parameter(Name=parameter)["Parameter"]["Value"]).strip()
     except (ClientError, BotoCoreError, KeyError) as exc:
@@ -353,8 +354,11 @@ def run_checks(
         attempt("certificate", lambda: check_certificate(env, factory, masker, aws_root))
     attempt("reserved names", lambda: check_names_free(env, factory, aws_root))
     if deploy:
-        parameter = str(read_registry(aws_root)["artifactsBucketParameter"])
-        attempt("artifacts bucket", lambda: check_artifacts_bucket(factory, account, parameter, masker))
+        registry = read_registry(aws_root)
+        buckets = {"artifacts bucket": "artifactsBucketParameter", "ALB log bucket": "albAccessLogsBucketParameter"}
+        for label, key in buckets.items():
+            parameter = str(registry[key])
+            attempt(label, partial(check_addons_bucket, factory, account, parameter, masker))
     return report
 
 
@@ -368,9 +372,7 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument("--env", required=True, choices=ENVIRONMENTS)
-    parser.add_argument(
-        "--deploy", action="store_true", help="also check the artifacts bucket and the deploy variables"
-    )
+    parser.add_argument("--deploy", action="store_true", help="also check the add-ons buckets and the deploy variables")
     parser.add_argument("--require-secrets", action="store_true", help="ROLE_ARN and AWS_ACCOUNT_ID must be set")
     parser.add_argument("--profile")
     try:

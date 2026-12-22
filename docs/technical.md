@@ -160,8 +160,8 @@ aws ssm start-session --target <instance-id> --document-name ssmd-useast2-oecalc
    does not check it.
 2. `gh workflow run destroy-dev.yml --ref develop -f mode=plan` and read the list.
 3. `gh workflow run destroy-dev.yml --ref develop -f mode=destroy -f confirm=over-engineered-simple-calculator-instance-version`.
-   It turns the NAT off, empties the access log bucket, deletes the app root, then the foundation root, and lists leftovers by tag.
-4. If the load balancer delivered a late log object after the bucket was emptied, the bucket deletion fails: run `destroy` again.
+   It turns the NAT off, deletes the app root, then the foundation root, and lists leftovers by tag.
+4. The load balancer access logs stay in the shared add-ons bucket (never emptied from here); its lifecycle removes them.
 5. The dev KMS key remains pending deletion for 7 days.
 
 Prod has no destroy workflow. The table and the load balancer have deletion protection and the key and vault are retained.
