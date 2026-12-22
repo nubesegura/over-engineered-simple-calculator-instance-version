@@ -2,9 +2,9 @@ name: Deploy (reusable)
 
 # Deploys one whole environment through the scripts in aws/scripts: offline SAM build of both roots, front checks,
 # then cfn_deploy.py (instance bundle, foundation change set, app change set, NAT steps) and the smoke test.
-# Called by deploy-dev.yml and deploy-prod.yml; the GitHub environment of the same name provides the secrets
-# and variables and, for prod, the manual approval gate. The input mode is "deploy" (default), "review-only"
-# or "evidence" (dev only): the last two stop after the change sets and execute nothing.
+# Called by deploy-dev.yml and deploy-prod.yml; the GitHub environment of the same name provides secrets and variables.
+# Prod is gated by the branch check and the owner-authorized merge to main. The input mode is "deploy" (default),
+# "review-only" or "evidence" (dev only): the last two stop after the change sets and execute nothing.
 # No id-like value is written to GITHUB_OUTPUT, the step summary or annotations: the scripts mask what they read.
 on:
   workflow_call:

@@ -3,7 +3,6 @@
 Run from the repository root: pytest scripts/tests
 The workflows page builder needs PyYAML (scripts/requirements-dev.txt): without it the builder
 exits non-zero and the test fails, so a missing dependency never hides a stale page.
-docs/architecture-scenarios.html has no versioned builder yet, so it is not checked here.
 """
 
 import subprocess
@@ -16,6 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 DIAGRAMS = REPO / "scripts" / "diagrams"
 
 BUILDERS = {
+    "scenarios page": DIAGRAMS / "scenarios" / "build.py",
     "workflows page": DIAGRAMS / "workflows" / "build.py",
     "layers drawio": DIAGRAMS / "architect_layers.py",
     "components drawio": DIAGRAMS / "architect_components.py",

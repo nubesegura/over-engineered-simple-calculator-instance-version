@@ -167,6 +167,12 @@ def test_an_empty_support_email_is_refused(aws_tree: Path, env: str) -> None:
     assert EMAIL not in str(caught.value)
 
 
+def test_a_placeholder_support_email_is_refused_without_showing_it(aws_tree: Path) -> None:
+    with pytest.raises(ScriptError, match="SUPPORT_EMAIL is not an e-mail address") as caught:
+        assemble(aws_tree, "foundation", environ=env_vars(SUPPORT_EMAIL="REPLACE_ME"))
+    assert "REPLACE_ME" not in str(caught.value)
+
+
 def test_an_unknown_root_is_refused(aws_tree: Path) -> None:
     with pytest.raises(ScriptError, match="unknown root"):
         assemble(aws_tree, "edge")

@@ -31,7 +31,7 @@ Parameters:
     AllowedPattern: "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$"
   ArtifactsBucketName:
     Type: String
-    Description: SAM artifacts bucket of the accounts baseline (read at run time by the deploy script from SSM /addons/org/sam-artifacts/bucket-name). Only the prefix of this repository and environment is readable through the S3 endpoint.
+    Description: SAM artifacts bucket of the account add-ons (read at run time by the deploy script from SSM /addons/org/sam-artifacts/bucket-name). Only the prefix of this repository and environment is readable through the S3 endpoint.
     AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
   AmazonLinuxRepositoryBucketName:
     Type: String
@@ -480,11 +480,7 @@ Resources:
   SwitchLogGroup:
     Type: AWS::Logs::LogGroup
     Condition: IsDev
-    Metadata:
-      checkov:
-        skip:
-          - id: CKV_AWS_158
-            comment: Accepted deviation DEV-10 - dev log groups keep the default encryption.
+    # The customer managed key applies in prod.
     Properties:
       LogGroupName: !Sub "/aws/lambda/fnc-${RegionCode}-oecalc-instance-natswitch-${EnvType}"
       RetentionInDays: 14
@@ -503,11 +499,7 @@ Resources:
   SwitchDlq:
     Type: AWS::SQS::Queue
     Condition: IsDev
-    Metadata:
-      checkov:
-        skip:
-          - id: CKV_AWS_27
-            comment: Encrypted with SSE-SQS (SqsManagedSseEnabled), as the design says; the check only recognises a customer managed key.
+    # Encrypted with SSE-SQS (SqsManagedSseEnabled), as the design says.
     Properties:
       QueueName: !Sub "sqs-${RegionCode}-oecalc-instance-natswitch-dlq-${EnvType}"
       MessageRetentionPeriod: 1209600
@@ -577,16 +569,21 @@ Resources:
               - Sid: CreateTheTaggedNatGateway
                 Effect: Allow
                 Action: ec2:CreateNatGateway
-                Resource:
-                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${PublicSubnetA}"
-                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/${NatEip.AllocationId}"
-                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:natgateway/*"
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:natgateway/*"
                 Condition:
                   StringEquals:
                     "aws:RequestTag/Name": !Sub "nat-${RegionCode}-oecalc-instance-${EnvType}"
                     "aws:RequestTag/repo-name": over-engineered-simple-calculator-instance-version
                     "aws:RequestTag/project-name": over-engineered-calculator
                     "aws:RequestTag/env-type": !Ref EnvType
+              # aws:RequestTag exists only for the new gateway; these carry no request tags, so no condition.
+              - Sid: CreateNatGatewayInTheStackNetwork
+                Effect: Allow
+                Action: ec2:CreateNatGateway
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${PublicSubnetA}"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/${NatEip.AllocationId}"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/${Vpc}"
               - Sid: TagOnlyAtCreation
                 Effect: Allow
                 Action: ec2:CreateTags
@@ -623,7 +620,7 @@ Resources:
                 Effect: Allow
                 Action: cloudformation:DescribeStacks
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/stk-${RegionCode}-oecalc-instance-network-${EnvType}/*"
+                  - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AWS::StackName}/*"
                   - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/stk-${RegionCode}-oecalc-instance-app-${EnvType}/*"
               - Sid: DeadLetterQueue
                 Effect: Allow
@@ -650,17 +647,8 @@ Resources:
   SwitchFunction:
     Type: AWS::Serverless::Function
     Condition: IsDev
-    Metadata:
-      checkov:
-        skip:
-          - id: CKV_AWS_117
-            comment: Outside the VPC by design (ADR 0007) - the function calls EC2 and CloudFormation APIs and must work while the NAT gateway it manages is off.
-          - id: CKV_AWS_115
-            comment: No reserved concurrency (owner preference); every action is idempotent so duplicate or concurrent runs converge (ADR 0007).
-          - id: CKV_AWS_173
-            comment: The variables hold names and identifiers only, never secrets (team decision); default encryption is enough.
-          - id: CKV_AWS_272
-            comment: Code signing is not part of the baseline; the code comes from this repository through the pipeline.
+    # By design: outside the VPC (works while the NAT gateway it manages is off), no reserved concurrency (every
+    # action is idempotent), no secrets in the variables and no code signing (code comes through the pipeline).
     Properties:
       FunctionName: !Sub "fnc-${RegionCode}-oecalc-instance-natswitch-${EnvType}"
       Description: Creates or deletes the dev NAT gateway and its default route; also the handler of the network stack custom resource.

@@ -56,7 +56,7 @@ def BY(k):  # top of the boxes of lane k
     return LT(k) + BOX_DY
 
 
-W, H = 2160, 1860
+W, H = 2160, 1920
 d = Diagram("Instance backend layers", W, H)
 
 TIERS = [
@@ -81,10 +81,10 @@ d.text(
     18,
     2100,
     70,
-    "<b>Over-engineered calculator, instance backend - layers (us-east-2, dev and prod)</b> - as built in the repository, not deployed; PLANNED = not in the repository.<br>"
+    "<b>Over-engineered calculator, instance backend - layers (us-east-2, dev and prod)</b> - built, not deployed yet.<br>"
     "Request path from the browser to the history table, and the platform around it. "
     "Solid arrow: request or data path. Dashed arrow: identity, DNS, event or association. Dashed box: other repository "
-    "or prod only.",
+    "or an environment-only item.",
     fs=16,
 )
 
@@ -126,7 +126,6 @@ box("owner", 0, 0, "plain", "Owner / operator", "support email, Session Manager"
 box("users", 2, 0, "plain", "Signed-in users", "web page in a browser")
 box("r53", 1, 1, "foreign", "Route 53 weighted alias", "shared-resources repository")
 box("alb", 2, 1, "edge", "Application Load Balancer", "HTTPS 443, TLS 1.3, access logs")
-box("waf", 3, 1, "foreign", "Regional web ACL", "none (DEV-02, IB-03)")
 box("cog", 5, 1, "foreign", "Cognito user pool", "webpage repository, ID token, JWKS")
 box("api", 2, 2, "api", "API process (FastAPI)", "token check, both prefixes, 8443 TLS")
 box("sns", 0, 3, "compute", "SNS alerts topic", "alarms, errors, rollbacks")
@@ -136,13 +135,13 @@ box("worker", 4, 3, "compute", "History worker", "same instances, drains on scal
 box("dlq", 3, 4, "data", "SQS history DLQ", "14 days, alarm")
 box("ddb", 4, 4, "data", "DynamoDB history table", "on-demand, CMK, idempotent writes")
 box("bkp", 6, 4, "foreign", "PITR + AWS Backup", "prod only, 35 days")
-box("gh", 0, 5, "platform", "GitHub Actions", "CI gates; deploy PLANNED")
-box("cfn", 1, 5, "platform", "Stacks per env", "network, data, app (exports)")
-box("bundle", 2, 5, "platform", "Artifacts bucket", "bundle (SHA-256), packaged templates")
+box("gh", 0, 5, "platform", "GitHub Actions", "CI, deploy, destroy dev")
+box("cfn", 1, 5, "platform", "Two root stacks", "foundation, then app")
+box("bundle", 2, 5, "platform", "Artifacts bucket", "add-ons repo: bundle, templates")
 box("net", 3, 5, "platform", "Outbound path", "NAT gateway (AZ a) + S3/DynamoDB endpoints")
-box("iam", 4, 5, "platform", "IAM and KMS", "roles; key in the Data stack")
+box("iam", 4, 5, "platform", "IAM and KMS", "roles; key in DataStack")
 box("cw", 5, 5, "platform", "CloudWatch", "logs 14/90 d, 16 alarms, traces (prod)")
-box("ssm", 6, 5, "platform", "Systems Manager", "Session Manager, AL2023 AMI parameter")
+box("ssm", 6, 5, "platform", "Systems Manager", "own session document, AMI")
 box("par", 7, 5, "platform", "Backend parameters", "dns-name, hosted-zone-id for shared DNS")
 box("switch", 7, 3, "devonly", "Dev NAT switch", "on 08:00, check 08:15, off 22:00")
 
@@ -176,13 +175,13 @@ d.edge(
 )
 
 LEG_Y = LT(6) + 40
-d.box("legend", 20, LEG_Y, 2100, 290, "", fill="#ffffff", stroke="#232F3E", sw=1, arc=0)
+d.box("legend", 20, LEG_Y, 2100, 340, "", fill="#ffffff", stroke="#232F3E", sw=1, arc=0)
 d.text(
     "legL",
     40,
     LEG_Y + 12,
     1020,
-    270,
+    320,
     "<b>Flow legend</b><br>"
     "[1] Users call api.&lt;web domain&gt;/api/v1 or /api/instance/v1 with the Cognito ID token over HTTPS.<br>"
     "[2] The shared weighted alias resolves to this load balancer (DNS, other repository).<br>"
@@ -193,10 +192,10 @@ d.text(
     "[8] Messages that fail 3 times go to the DLQ. [9] The worker writes each record once (conditional put).<br>"
     "[10] The API reads history pages from the table. [11] Prod only: PITR and 35-day backups.<br>"
     "[12] Internal errors reach the alerts topic; [13] it emails the owner, with alarms and rollbacks.<br>"
-    "[14] PLANNED: a deploy workflow (only the CI workflows ci.yml, aws-ci.yml and custom-rules-scan.yml exist) runs sam deploy of network, data, app.<br>"
-    "[15] sam deploy packages each template into the artifacts bucket. App imports 21 exports. PLANNED: root stack (ADR 0008).<br>"
+    "[14] A deploy workflow assumes the deploy role and runs change sets: foundation root (data, network), then app root.<br>"
+    "[15] Packaged templates and the bundle go to the add-ons artifacts bucket; the foundation outputs reach the app as parameters.<br>"
     "[16] Dev only: the switch removes the NAT gateway and its route at 22:00, recreates them at 08:00 and "
-    "checks them at 08:15 (America/Panama).<br>No web ACL (DEV-02, IB-03). Nothing is deployed yet.",
+    "checks them at 08:15 (America/Panama).<br>Nothing is deployed yet.",
     fs=13,
 )
 d.text(
@@ -204,17 +203,18 @@ d.text(
     1090,
     LEG_Y + 12,
     1010,
-    270,
+    320,
     "<b>Notes</b><br>"
     "Instances: Auto Scaling group in private subnets of 2 AZs, dev 1-2 t4g.micro, prod 2-4 t4g.small, Amazon Linux 2023 "
     "arm64, IMDSv2, no SSH, no public IPv4. API and worker share each instance.<br>"
     "Scaling: target tracking on requests per target and CPU at the t4g baseline (standard credits); alarm at the maximum; "
     "ELB health checks replace broken instances.<br>"
-    "Rollout: CloudFormation rolling update, one instance at a time; the signal is sent only when the ALB reports the new "
+    "Rollout: CloudFormation rolling update, one instance at a time; the signal is sent only when the ALB reports the replacement "
     "target healthy; a missing signal rolls back and emails.<br>"
     "Outbound: one NAT gateway per environment (AZ a) to the AWS endpoints and the Cognito keys; S3 and DynamoDB through "
-    "gateway endpoints. Prod: single NAT gateway (DEV-07). Dev: calculations fail 22:00-08:00 (path-dependent alarms muted).<br>"
-    "Encryption: customer managed key on table, queues, topic, backups and prod app logs; prod flow logs default (DEV-12).<br>"
+    "gateway endpoints. Prod: single NAT gateway. Dev: calculations fail 22:00-08:00 (path-dependent alarms muted).<br>"
+    "Encryption: customer managed key on table, queues, topic, backups and the prod log groups, flow logs included.<br>"
+    "Prod: a stack policy denies replacing or deleting the table, key and backup vault. Destroy exists for dev only.<br>"
     "The components view (architect_components.drawio) shows the same system as AWS resources in the account, VPC and subnets.",
     fs=13,
 )

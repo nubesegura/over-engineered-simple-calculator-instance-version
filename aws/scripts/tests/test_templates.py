@@ -723,6 +723,44 @@ def test_root_app_passes_its_own_stack_name_as_root_stack_name(templates: dict[s
     assert passed["RootStackName"] == {"Ref": "AWS::StackName"}
 
 
+def test_nat_switch_may_read_the_network_stack_it_is_told_about(templates: dict[str, Any]) -> None:
+    resources = templates["nested/network"]["Resources"]
+    ref = resources["SwitchFunction"]["Properties"]["Environment"]["Variables"]["NETWORK_STACK_NAME"]["Ref"]
+    statements = [
+        s for p in resources["SwitchRole"]["Properties"]["Policies"] for s in p["PolicyDocument"]["Statement"]
+    ]
+    allowed = next(s for s in statements if s.get("Sid") == "ReadTheStackStatusOfThisProject")["Resource"]
+    assert any(r["Fn::Sub"].endswith(f":stack/${{{ref}}}/*") for r in allowed)
+
+
+def test_nat_switch_request_tags_condition_only_the_new_gateway(templates: dict[str, Any]) -> None:
+    policies = templates["nested/network"]["Resources"]["SwitchRole"]["Properties"]["Policies"]
+    creates = [
+        (str(s.get("Resource")).count(":natgateway/"), str(s.get("Resource")).count("arn:"), "Condition" in s)
+        for p in policies
+        for s in p["PolicyDocument"]["Statement"]
+        if s["Action"] == "ec2:CreateNatGateway"
+    ]
+    assert creates == [(1, 1, True), (0, 3, False)]
+
+
+def test_backup_rule_matches_restore_jobs_by_status(templates: dict[str, Any]) -> None:
+    pattern = templates["nested/data"]["Resources"]["BackupJobFailedRule"]["Properties"]["EventPattern"]
+    assert {"status": ["FAILED", "ABORTED"]} in pattern["detail"]["$or"]
+
+
+def test_both_keys_let_eventbridge_use_them_without_source_conditions(templates: dict[str, Any]) -> None:
+    for key in ("KeyProd", "KeyDev"):
+        statements = templates["nested/data"]["Resources"][key]["Properties"]["KeyPolicy"]["Statement"]
+        events = [s for s in statements if s["Principal"].get("Service") == "events.amazonaws.com"]
+        assert [(s["Action"], "Condition" in s) for s in events] == [(["kms:Decrypt", "kms:GenerateDataKey*"], False)]
+
+
+def test_no_template_holds_checkov_metadata() -> None:
+    found = [p.name for p in TEMPLATES.rglob("*.yaml") if "checkov" in p.read_text(encoding="utf-8").lower()]
+    assert found == []
+
+
 def test_unresolved_root_reference_is_still_detected() -> None:
     tpl: dict[str, Any] = {"Parameters": {"A": {}}}
     refs = [{"Ref": "AWS::StackName"}, {"Ref": "A"}, {"Ref": "Missing"}]

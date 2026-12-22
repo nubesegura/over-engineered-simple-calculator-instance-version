@@ -244,6 +244,16 @@ def test_the_real_guard_refuses_a_replacement_and_removes_the_empty_root(world: 
     assert "delete_stack:foundation" in world.events
 
 
+def test_a_change_set_already_gone_still_removes_the_empty_shell(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    def gone(**kwargs: object) -> None:
+        raise client_error("ChangeSetNotFound", operation="DeleteChangeSet")
+
+    monkeypatch.setattr(world.cfn, "delete_change_set", gone)
+    world.cfn.status[world.foundation] = "REVIEW_IN_PROGRESS"
+    cfn_deploy._discard(world.cfn, world.foundation, "set", "CREATE")
+    assert world.events == ["delete_stack:foundation"]
+
+
 # -- modes --------------------------------------------------------------------------------------
 
 
@@ -310,8 +320,8 @@ def test_an_unknown_mode_and_an_unknown_environment_are_refused(world: World, aw
         (datetime(2026, 12, 20, 2, 49, tzinfo=UTC), False),  # 21:49 Panama
         (datetime(2026, 12, 20, 2, 50, tzinfo=UTC), True),  # 21:50
         (datetime(2026, 12, 20, 3, 0, tzinfo=UTC), True),  # 22:00
-        (datetime(2026, 12, 20, 3, 10, tzinfo=UTC), True),  # 22:10
-        (datetime(2026, 12, 20, 3, 11, tzinfo=UTC), False),  # 22:11
+        (datetime(2026, 12, 20, 3, 9, tzinfo=UTC), True),  # 22:09
+        (datetime(2026, 12, 20, 3, 10, tzinfo=UTC), False),  # 22:10
     ],
 )
 def test_a_dev_deploy_does_not_start_in_the_night_window(

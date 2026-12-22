@@ -55,12 +55,12 @@ Parameters:
     MaxValue: 365
   WebAclArn:
     Type: String
-    Description: Optional regional web ACL to associate with the load balancer. Empty in spec 001 (DEV-02, backlog IB-03).
+    Description: Optional regional web ACL to associate with the load balancer (IB-03). Empty means no association.
     Default: ""
     AllowedPattern: "^(arn:aws:wafv2:[a-z0-9-]+:[0-9]{12}:regional/webacl/[A-Za-z0-9_-]+/[A-Za-z0-9-]+)?$"
   ArtifactsBucketName:
     Type: String
-    Description: SAM artifacts bucket of the accounts baseline (read at run time by the deploy script from SSM /addons/org/sam-artifacts/bucket-name). Holds the application bundle.
+    Description: SAM artifacts bucket of the account add-ons (read at run time by the deploy script from SSM /addons/org/sam-artifacts/bucket-name). Holds the application bundle.
     AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
   BundleKey:
     Type: String

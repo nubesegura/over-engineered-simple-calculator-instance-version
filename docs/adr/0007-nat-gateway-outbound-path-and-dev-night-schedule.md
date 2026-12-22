@@ -21,7 +21,7 @@ dev USD 80, prod USD 115 per month. The owner accepts a dev outage at night (DEV
   The instance role statements for S3 and DynamoDB carry `aws:SourceVpce`.
 - Prod: the NAT gateway and its route are resources of the network stack, always on. One gateway only (DEV-07): a second one in
   AZ `b` adds USD 36.50 per month and takes prod to about 134, above the cap.
-- Egress from the instances is TCP 443 to any IPv4 host (DEV-08). Restriction by the add-ons DNS Firewall is backlog IB-04.
+- Outbound traffic from the instances is HTTPS through the NAT gateway; further domain filtering is backlog IB-04.
 - Dev: the NAT gateway and its default route are owned by the function `fnc-useast2-oecalc-instance-natswitch-dev` (network
   stack, Python 3.14, arm64, outside the VPC, timeout 840 s, no reserved concurrency). The Elastic IP stays in the stack.
   EventBridge Scheduler (time zone `America/Panama`) invokes it asynchronously, retry 2, DLQ:
@@ -61,9 +61,15 @@ dev USD 80, prod USD 115 per month. The owner accepts a dev outage at night (DEV
   removes it and redeploys the network stack to clear the drift. Traffic from AZ `b` crosses AZs (cents).
 - Dev from 22:00 to 08:20: calculations return 500, internal-error notifications are lost, logs wait on disk, Session Manager
   and deployments are unavailable (design review, section 3.8). A schedule disabled by hand sends no mail (CloudTrail only).
-- Outbound HTTPS to any IPv4 host is possible through the NAT gateway (DEV-08); the DNS Firewall of IB-04 is partial (it does
-  not stop connections to literal IP addresses).
 - Cost drivers: NAT gateway hours (prod 730, dev about 426) and data processing, one Elastic IP per environment; the switch
   function, three schedules and the mute rule cost cents.
 - To prove in dev (design review, section 8): role simulation (P1), mute rule (P2), one night destroy and create (P3), a deploy
   crossing 22:00 (P4), the 08:15 check with the gateway off (P8).
+
+## Amendment (2026-12-22)
+
+As built (spec 004, [ADR 0009](0009-two-root-stacks.md), not deployed yet): the switch belongs to the nested `NetworkStack` of
+the foundation root and deployments run foundation first, then app. The deploy script, not a CLI call in the workflow, invokes
+`on` synchronously: in dev before the foundation change set when the foundation exists, and again before the app change set.
+The script calls the switch with the standard client retries (up to 5 retries after the first attempt, only on lost
+connections or timeouts, throttling or service errors; the actions are idempotent). This replaces the "no retry" of the decision.

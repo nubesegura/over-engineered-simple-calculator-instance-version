@@ -236,6 +236,13 @@ def test_secrets_present_names_only_the_empty_ones() -> None:
     assert "AWS_ACCOUNT_ID" not in str(caught.value)
 
 
+@pytest.mark.parametrize("name", ["AWS_ACCOUNT_ID", "ROLE_ARN"])
+def test_a_placeholder_secret_is_refused_without_showing_it(name: str) -> None:
+    with pytest.raises(front_checks.FrontCheckError, match=f"expected format: {name}$") as caught:
+        front_checks.check_secrets_present({**ENVIRON, name: "REPLACE_ME"})
+    assert "REPLACE_ME" not in str(caught.value)
+
+
 def test_a_different_account_is_refused_without_naming_either() -> None:
     front_checks.check_account(FAKE_ACCOUNT, {})
     front_checks.check_account(FAKE_ACCOUNT, ENVIRON)

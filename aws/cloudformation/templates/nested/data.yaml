@@ -122,6 +122,7 @@ Resources:
                 "kms:CallerAccount": !Ref "AWS::AccountId"
               Bool:
                 "kms:GrantIsForAWSResource": "true"
+          # No aws:SourceAccount / aws:SourceArn: AWS does not support them from EventBridge to encrypted SNS topics.
           - Sid: EventRulesDeliverToEncryptedTargets
             Effect: Allow
             Principal:
@@ -130,13 +131,6 @@ Resources:
               - kms:Decrypt
               - kms:GenerateDataKey*
             Resource: "*"
-            Condition:
-              StringEquals:
-                "aws:SourceAccount": !Ref "AWS::AccountId"
-              ArnLike:
-                "aws:SourceArn":
-                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evb-${RegionCode}-oecalc-instance-${EnvType}/evr-${RegionCode}-oecalc-instance-*-${EnvType}"
-                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evr-${RegionCode}-oecalc-instance-*-${EnvType}"
           - Sid: AlarmsPublishToEncryptedTopic
             Effect: Allow
             Principal:
@@ -248,6 +242,7 @@ Resources:
                 "kms:CallerAccount": !Ref "AWS::AccountId"
               Bool:
                 "kms:GrantIsForAWSResource": "true"
+          # No aws:SourceAccount / aws:SourceArn: AWS does not support them from EventBridge to encrypted SNS topics.
           - Sid: EventRulesDeliverToEncryptedTargets
             Effect: Allow
             Principal:
@@ -256,13 +251,6 @@ Resources:
               - kms:Decrypt
               - kms:GenerateDataKey*
             Resource: "*"
-            Condition:
-              StringEquals:
-                "aws:SourceAccount": !Ref "AWS::AccountId"
-              ArnLike:
-                "aws:SourceArn":
-                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evb-${RegionCode}-oecalc-instance-${EnvType}/evr-${RegionCode}-oecalc-instance-*-${EnvType}"
-                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/evr-${RegionCode}-oecalc-instance-*-${EnvType}"
           - Sid: AlarmsPublishToEncryptedTopic
             Effect: Allow
             Principal:
@@ -304,11 +292,7 @@ Resources:
     # Prod is protected by DeletionProtectionEnabled; the policy cannot depend on the environment.
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
-    Metadata:
-      checkov:
-        skip:
-          - id: CKV_AWS_28
-            comment: Point-in-time recovery is a prod-only control by design (DDB-01, requirement 10.8); it is on under IsProd. No accepted deviation id applies.
+    # Point-in-time recovery is a prod-only control (DDB-01, requirement 10.8).
     Properties:
       TableName: !Sub "tb-${RegionCode}-oecalc-instance-history-${EnvType}"
       BillingMode: PAY_PER_REQUEST
@@ -590,11 +574,16 @@ Resources:
           - Backup Job State Change
           - Copy Job State Change
           - Restore Job State Change
+        # Backup and copy jobs report detail.state; restore jobs report detail.status.
         detail:
-          state:
-            - FAILED
-            - ABORTED
-            - EXPIRED
+          $or:
+            - state:
+                - FAILED
+                - ABORTED
+                - EXPIRED
+            - status:
+                - FAILED
+                - ABORTED
       Targets:
         - Id: alerts-topic
           Arn: !Ref AlertsTopic

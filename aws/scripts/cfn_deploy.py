@@ -45,10 +45,8 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from datetime import time as day_time
 from pathlib import Path
 from typing import Any, Protocol
-from zoneinfo import ZoneInfo
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -69,6 +67,7 @@ from iac_common import (
     default_runner,
     environment_entry,
     error_code,
+    in_night_window,
     make_client_factory,
     print_line,
     read_registry,
@@ -92,9 +91,6 @@ STACK_TYPE = "AWS::CloudFormation::Stack"
 ALLOW_ALL_POLICY = json.dumps(
     {"Statement": [{"Effect": "Allow", "Action": "Update:*", "Principal": "*", "Resource": "*"}]}
 )
-PANAMA = ZoneInfo("America/Panama")
-NIGHT_START = day_time(21, 50)
-NIGHT_END = day_time(22, 10)
 REHEARSAL_VARIABLE = "PROD_NESTED_POLICY_REHEARSAL"
 REHEARSAL_PASSED = "passed"
 NO_SWITCH = "none"
@@ -162,10 +158,7 @@ def _message(exc: ClientError | BotoCoreError, masker: Masker) -> str:
 
 def check_night_window(env: str, now: Clock = _now) -> None:
     """Refuse a dev deploy that would meet the 22:00 NAT switch-off (ADR 0007)."""
-    if env != "dev":
-        return
-    local = now().astimezone(PANAMA).time()
-    if NIGHT_START <= local <= NIGHT_END:
+    if env == "dev" and in_night_window(now()):
         raise ScriptError("dev deploys do not start between 21:50 and 22:10 America/Panama: retry after 22:10")
 
 
@@ -316,10 +309,11 @@ def _discard(cfn: Any, stack_name: str, change_set_name: str, kind: str) -> None
     """Delete the change set and, after a first create, the empty stack it leaves behind."""
     try:
         cfn.delete_change_set(StackName=stack_name, ChangeSetName=change_set_name)
-        if kind == "CREATE" and stack_status(cfn, stack_name) == "REVIEW_IN_PROGRESS":
-            cfn.delete_stack(StackName=stack_name)
     except (ClientError, BotoCoreError) as exc:
-        raise ScriptError(f"cannot delete the change set: {aws_error(exc)}") from exc
+        if aws_error(exc) != "ChangeSetNotFound":  # already deleted by the step that refused it
+            raise ScriptError(f"cannot delete the change set: {aws_error(exc)}") from exc
+    if kind == "CREATE":
+        _delete_review_shell(cfn, stack_name)
 
 
 def _discard_quietly(cfn: Any, stack_name: str, change_set_name: str, kind: str) -> None:
