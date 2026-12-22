@@ -1,9 +1,46 @@
 {
-  "description": "Closed allow-list of the change set guard (spec 004 R6). It applies to every nested stack of both roots. A replacement entry lets one stateless resource be replaced in place (Modify with Replacement True): `type` is the resource type, `idPattern` a regular expression for the logical id and the optional `scopePattern` one for the nested stack logical id. Its Remove is never allowed. It is empty: nothing in the instance stacks may be replaced by a deploy. protectedTypes can never be removed or replaced, whatever an entry says: the network is not recreated by a deploy.",
+  "description": "Closed allow-list of the change set guard (spec 004 R6). It applies to every nested stack of both roots. A replacement entry lets one stateless resource be replaced in place (Modify with Replacement True): `type` is the resource type, `idPattern` a regular expression for the logical id and the optional `scopePattern` one for the nested stack logical id. Its Remove is never allowed. It is empty: nothing in the instance stacks is allowed to be replaced for certain. A conditionalReplacements entry has the same fields plus `property` and lets a Modify with Replacement Conditional pass only when every change that may recreate the resource is that property with RequiresRecreation Conditionally (never Always). It holds the NAT switch custom resource (ServiceToken, same ARN written without GetAtt) and the Auto Scaling group (a new launch template version). A propagatedReplacements entry has the same fields plus `causedBy` and lets a Modify with Replacement Conditional pass only when every change that may recreate the resource is that property with RequiresRecreation Always, Evaluation Dynamic and ChangeSource ResourceReference to `causedBy`, and `causedBy` is in the same nested change set and accepted by conditionalReplacements. It holds the two scaling policies and the drain hook of the Auto Scaling group. protectedTypes can never be removed or replaced, whatever an entry says: the network is not recreated by a deploy.",
   "protectedTypes": [
     "AWS::EC2::VPC",
     "AWS::EC2::Subnet",
     "AWS::EC2::SecurityGroup"
   ],
-  "replacements": []
+  "replacements": [],
+  "conditionalReplacements": [
+    {
+      "type": "Custom::NatSwitch",
+      "idPattern": "^NatSwitchCustomResource$",
+      "scopePattern": "^NetworkStack$",
+      "property": "ServiceToken"
+    },
+    {
+      "type": "AWS::AutoScaling::AutoScalingGroup",
+      "idPattern": "^AutoScalingGroup$",
+      "scopePattern": "^AppStack$",
+      "property": "LaunchTemplate"
+    }
+  ],
+  "propagatedReplacements": [
+    {
+      "type": "AWS::AutoScaling::ScalingPolicy",
+      "idPattern": "^CpuTargetPolicy$",
+      "scopePattern": "^AppStack$",
+      "property": "AutoScalingGroupName",
+      "causedBy": "AutoScalingGroup"
+    },
+    {
+      "type": "AWS::AutoScaling::ScalingPolicy",
+      "idPattern": "^RequestsPerTargetPolicy$",
+      "scopePattern": "^AppStack$",
+      "property": "AutoScalingGroupName",
+      "causedBy": "AutoScalingGroup"
+    },
+    {
+      "type": "AWS::AutoScaling::LifecycleHook",
+      "idPattern": "^DrainLifecycleHook$",
+      "scopePattern": "^AppStack$",
+      "property": "AutoScalingGroupName",
+      "causedBy": "AutoScalingGroup"
+    }
+  ]
 }
