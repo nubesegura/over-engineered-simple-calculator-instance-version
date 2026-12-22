@@ -659,14 +659,26 @@ def test_prod_flow_log_uses_the_data_key(templates: Any) -> None:
 PROTECTED = {"HistoryTable", "KeyProd", "BackupVault"}
 
 
-def policy_denied_ids(policy: dict[str, Any]) -> set[str]:
-    denied: set[str] = set()
+def denied(policy: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """Logical ids and resource types that a policy denies to replace and delete."""
+    ids: set[str] = set()
+    types: set[str] = set()
     for st in policy["Statement"]:
         actions = st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
         if st["Effect"] == "Deny" and {"Update:Replace", "Update:Delete"} <= set(actions):
             resources = st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]]
-            denied |= {r.removeprefix("LogicalResourceId/") for r in resources}
-    return denied
+            ids |= {r.removeprefix("LogicalResourceId/") for r in resources if r != "*"}
+            if "Condition" in st:
+                assert resources == ["*"]
+                types |= set(st["Condition"]["StringEquals"]["ResourceType"])
+    return ids, types
+
+
+def resources_in(template: dict[str, Any], env: str) -> dict[str, str]:
+    """Logical id -> type of the resources CloudFormation creates in `env`."""
+    created = {"IsProd": env == "prod", "IsDev": env == "dev"}
+    resources = template["Resources"].items()
+    return {k: v["Type"] for k, v in resources if "Condition" not in v or created[v["Condition"]]}
 
 
 @pytest.fixture(scope="module")
@@ -684,30 +696,24 @@ def root_policy(registry: dict[str, Any]) -> dict[str, Any]:
     return policy
 
 
-def test_prod_data_policy_denies_replace_and_delete_of_protected_resources(prod_policy: dict[str, Any]) -> None:
-    assert policy_denied_ids(prod_policy) == PROTECTED
+def test_prod_data_policy_protects_the_data_resources(templates: Any, prod_policy: dict[str, Any]) -> None:
+    ids, types = denied(prod_policy)
+    data = resources_in(templates["nested/data"], "prod")
+    assert {k for k, t in data.items() if t in types or k in ids} == PROTECTED
 
 
 def test_prod_root_policy_protects_the_data_stack(root_policy: dict[str, Any]) -> None:
-    assert "DataStack" in policy_denied_ids(root_policy)
+    assert denied(root_policy) == ({"DataStack"}, set())
 
 
-def test_prod_policy_protected_ids_exist_in_the_templates(
-    templates: dict[str, Any], prod_policy: dict[str, Any], root_policy: dict[str, Any]
-) -> None:
-    data = templates["nested/data"]["Resources"]
-    root = templates["root-foundation"]["Resources"]
-    for rid in policy_denied_ids(prod_policy):
-        assert rid in data, rid
-    for rid in policy_denied_ids(root_policy):
-        # the root policy also lists the data resources (inert there: the nested stack is a single resource)
-        assert rid in root or rid in data, rid
-    assert "DataStack" in root
-    assert {data[r]["Type"] for r in PROTECTED} == {
-        "AWS::DynamoDB::Table",
-        "AWS::KMS::Key",
-        "AWS::Backup::BackupVault",
-    }
+def test_prod_policies_name_only_ids_that_their_stack_has(registry: Any, templates: Any) -> None:
+    """CloudFormation refuses an unknown logical id. A nested policy is also rehearsed on the dev stack."""
+    for target, name in registry["prodStackPolicies"]["foundation"].items():
+        nested = {n["logicalId"]: n["template"] for n in registry["roots"]["foundation"]["nestedStacks"]}
+        template = templates["root-foundation" if target == "root" else f"nested/{Path(nested[target]).stem}"]
+        ids, _ = denied(json.loads((TEMPLATES / name).read_text(encoding="utf-8")))
+        for env in ("prod",) if target == "root" else ("prod", "dev"):
+            assert ids <= set(resources_in(template, env)), (target, env)
 
 
 @pytest.mark.parametrize("fixture", ["prod_policy", "root_policy"])
@@ -717,7 +723,7 @@ def test_prod_policy_allows_other_updates_and_no_statement_denies_everything(
     policy = request.getfixturevalue(fixture)
     allow = [s for s in policy["Statement"] if s["Effect"] == "Allow"]
     assert [(s["Action"], s["Principal"], s["Resource"]) for s in allow] == [("Update:*", "*", "*")]
-    assert all(s["Resource"] != "*" for s in policy["Statement"] if s["Effect"] == "Deny")
+    assert all(s["Resource"] != "*" or "Condition" in s for s in policy["Statement"] if s["Effect"] == "Deny")
 
 
 def test_prod_policy_files_listed_in_the_registry_exist(registry: dict[str, Any]) -> None:
@@ -726,12 +732,11 @@ def test_prod_policy_files_listed_in_the_registry_exist(registry: dict[str, Any]
     assert set(registry["prodStackPolicies"]["foundation"]) == {"root", "DataStack"}
 
 
-def test_policy_checker_detects_a_missing_protected_id(prod_policy: dict[str, Any]) -> None:
+def test_policy_checker_detects_a_missing_protected_type(templates: Any, prod_policy: dict[str, Any]) -> None:
     broken = json.loads(json.dumps(prod_policy))
-    for st in broken["Statement"]:
-        if st["Effect"] == "Deny":
-            st["Resource"].remove("LogicalResourceId/BackupVault")
-    assert PROTECTED - policy_denied_ids(broken) == {"BackupVault"}
+    broken["Statement"][1]["Condition"]["StringEquals"]["ResourceType"].remove("AWS::KMS::Key")
+    data = resources_in(templates["nested/data"], "prod")
+    assert {k for k, t in data.items() if t in denied(broken)[1]} != PROTECTED
 
 
 def test_deploy_failed_rule_watches_the_root_stack_name_parameter(templates: dict[str, Any]) -> None:

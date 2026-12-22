@@ -13,12 +13,7 @@
         "Update:Delete"
       ],
       "Principal": "*",
-      "Resource": [
-        "LogicalResourceId/DataStack",
-        "LogicalResourceId/HistoryTable",
-        "LogicalResourceId/KeyProd",
-        "LogicalResourceId/BackupVault"
-      ]
+      "Resource": "LogicalResourceId/DataStack"
     }
   ]
 }

@@ -462,15 +462,6 @@ def policy_file(name: str) -> dict[str, Any]:
     return policy
 
 
-def denied_ids(policy: dict[str, Any]) -> set[str]:
-    denied: set[str] = set()
-    for statement in policy["Statement"]:
-        actions = statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
-        if statement["Effect"] == "Deny" and {"Update:Replace", "Update:Delete"} <= set(actions):
-            denied |= {item.removeprefix("LogicalResourceId/") for item in statement["Resource"]}
-    return denied
-
-
 def test_the_prod_deploy_sets_the_versioned_policies_after_the_foundation_and_reads_them_back(
     tmp_path: Path, aws_tree: Path
 ) -> None:
@@ -491,20 +482,6 @@ def test_the_prod_deploy_sets_the_versioned_policies_after_the_foundation_and_re
 def test_dev_deploy_sets_no_policy(world: World, aws_tree: Path) -> None:
     run_deploy(world, aws_tree)
     assert world.cfn.policies == {}
-
-
-def test_the_prod_policy_files_deny_replace_and_delete_of_the_protected_logical_ids() -> None:
-    assert {"HistoryTable", "KeyProd", "BackupVault"} <= denied_ids(policy_file("stack-policy-data-prod.json"))
-    assert "DataStack" in denied_ids(policy_file("stack-policy-foundation-prod.json"))
-    data = (REAL_AWS / "cloudformation" / "templates" / "nested" / "data.yaml").read_text(encoding="utf-8")
-    for logical in ("HistoryTable", "KeyProd", "BackupVault"):
-        assert f"\n  {logical}:\n" in data
-
-
-def test_a_policy_that_lacks_a_protected_logical_id_is_detected() -> None:
-    broken = policy_file("stack-policy-data-prod.json")
-    broken["Statement"][1]["Resource"].remove("LogicalResourceId/BackupVault")
-    assert {"HistoryTable", "KeyProd", "BackupVault"} - denied_ids(broken) == {"BackupVault"}
 
 
 def test_the_registry_and_the_policy_files_agree() -> None:

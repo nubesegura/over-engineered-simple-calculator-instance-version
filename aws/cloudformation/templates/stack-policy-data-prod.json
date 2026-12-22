@@ -13,11 +13,12 @@
         "Update:Delete"
       ],
       "Principal": "*",
-      "Resource": [
-        "LogicalResourceId/HistoryTable",
-        "LogicalResourceId/KeyProd",
-        "LogicalResourceId/BackupVault"
-      ]
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "ResourceType": ["AWS::DynamoDB::Table", "AWS::KMS::Key", "AWS::Backup::BackupVault"]
+        }
+      }
     }
   ]
 }
