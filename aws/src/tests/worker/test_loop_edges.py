@@ -47,6 +47,7 @@ def test_a_receive_error_is_logged_with_its_type_only(caplog: pytest.LogCaptureF
 def test_stop_before_the_first_turn_drains_nothing_and_completes_the_hook_once() -> None:
     harness = Harness([[message("never")]])
     harness.stop.set()
+    harness.metadata.states = ["Terminated"]
 
     harness.loop().run()
 
@@ -58,6 +59,7 @@ def test_stop_before_the_first_turn_drains_nothing_and_completes_the_hook_once()
 def test_a_stop_during_a_failing_receive_still_ends_and_completes_the_hook() -> None:
     harness = Harness([OSError("down")])
     harness.queue.on_receive = harness.stop.set
+    harness.metadata.states = ["InService", "Terminated"]
 
     harness.loop().run()
 
@@ -68,6 +70,7 @@ def test_a_stop_during_a_failing_receive_still_ends_and_completes_the_hook() -> 
 def test_stop_with_a_batch_in_flight_and_a_failing_message_leaves_it_in_the_queue() -> None:
     harness = Harness([[message("a"), message("bad")]])
     harness.queue.on_receive = harness.stop.set
+    harness.metadata.states = ["InService", "Terminated"]
 
     harness.loop().run()
 

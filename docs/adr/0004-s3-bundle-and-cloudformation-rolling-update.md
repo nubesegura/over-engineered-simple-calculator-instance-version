@@ -32,7 +32,10 @@ No team golden AMI pipeline exists (exception DEV-03).
   `ScheduledActions`.
 - Termination: lifecycle hook `asgh-useast2-oecalc-instance-drain-<env>` (90 s, default `CONTINUE`); the ALB drains the target
   (30 s); the worker stops polling, finishes in-flight messages and calls `CompleteLifecycleAction` (instance role, scoped to the
-  group ARN), so a termination does not wait the full 90 s.
+  group ARN), so a termination does not wait the full 90 s. The instance metadata shows the target state `Terminated` while
+  the target still drains, before the hook action is active (`Terminating:Wait`), so the worker retries every 5 s for up to
+  90 s. A stop of the service without a termination neither retries nor waits. The first dev rolling update (2026-12-22) called
+  once, was refused and waited the full 90 s; the retry has not been exercised in dev.
 - A missing or failed signal rolls the stack back to the previous launch template version; an EventBridge rule filtered on the
   app stack mails the rollback.
 
