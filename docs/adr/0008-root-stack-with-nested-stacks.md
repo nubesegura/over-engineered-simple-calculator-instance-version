@@ -2,6 +2,10 @@
 
 Status: Superseded by ADR 0009 (two root stacks, 2026-12-19).
 
+Note (2026-12-22, applies to the roots of ADR 0009): a `NoEcho` parameter is not passed to a nested stack; the alerts
+e-mail subscription therefore lives in the foundation root (observed, not confirmed by AWS documentation: the change set
+of the nested data stack refused the address against its `AllowedPattern` although the root had accepted it).
+
 Original status: Accepted (owner approval 2026-11-16 after the cloud design review of the same day; stage 7 of spec 001, requirements
 Amendment 4, constitution v2.0.0 section 3.2). Changes the deployment unit of ADR 0004 and the stack ordering of ADR 0007; keeps both.
 

@@ -1,8 +1,8 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Foundation root stack of the instance backend: data (key, history table, backup, event bus, queues, alerts
-  topic) and network (VPC, endpoints, outbound path, NAT switch) as nested stacks. It changes rarely; the app
-  root stack consumes its outputs as typed parameters read by the deploy script (no exports).
+  topic) and network (VPC, endpoints, outbound path, NAT switch) as nested stacks, plus the alerts email
+  subscription. It changes rarely; the app root stack consumes its outputs as typed parameters read by the deploy script (no exports).
 
 # TemplateURL holds local paths on purpose: sam package uploads the children and rewrites them.
 Metadata:
@@ -74,7 +74,6 @@ Resources:
         EnvType: !Ref EnvType
         RegionCode: !Ref RegionCode
         PermissionsBoundaryName: !Ref PermissionsBoundaryName
-        SupportEmail: !Ref SupportEmail
         KmsDeletionWindowDays: !Ref KmsDeletionWindowDays
         EventArchiveRetentionDays: !Ref EventArchiveRetentionDays
 
@@ -92,6 +91,15 @@ Resources:
         KeyArn: !GetAtt DataStack.Outputs.KeyArn
         ArtifactsBucketName: !Ref ArtifactsBucketName
         AmazonLinuxRepositoryBucketName: !Ref AmazonLinuxRepositoryBucketName
+
+  # In the root on purpose: the NoEcho address does not cross a nested stack boundary (ADR 0008 note). The
+  # reference to the DataStack output creates it after the topic and its policy, and deletes it before them.
+  AlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !GetAtt DataStack.Outputs.AlertsTopicArn
+      Protocol: email
+      Endpoint: !Ref SupportEmail
 
 Outputs:
   VpcId:

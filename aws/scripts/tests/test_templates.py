@@ -116,7 +116,6 @@ FROZEN = {
         EventsDlqPolicy AWS::SQS::QueuePolicy
         AlertsTopic AWS::SNS::Topic
         AlertsTopicPolicy AWS::SNS::TopicPolicy
-        AlertsEmailSubscription AWS::SNS::Subscription
     """,
     "app": """
         AlbSecurityGroup AWS::EC2::SecurityGroup
@@ -169,6 +168,11 @@ FROZEN = {
 FROZEN_RESOURCES = {name: parse_frozen(block) for name, block in FROZEN.items()}
 
 NESTED_NAMES = sorted(FROZEN_RESOURCES)
+# Resources a root holds besides its nested stacks: the NoEcho address must not cross a nested stack boundary.
+ROOT_OWN_RESOURCES = {
+    "root-foundation": {"AlertsEmailSubscription": "AWS::SNS::Subscription"},
+    "root-app": {},
+}
 ROOT_FILES = {"foundation": "root-foundation.yaml", "app": "root-app.yaml"}
 ALL_TEMPLATES = {f"nested/{n}": NESTED / f"{n}.yaml" for n in NESTED_NAMES}
 ALL_TEMPLATES.update({f"root-{k}": TEMPLATES / v for k, v in ROOT_FILES.items()})
@@ -287,7 +291,7 @@ def test_every_old_resource_lives_in_exactly_one_nested_template(templates: Any)
 
 
 def test_frozen_counts_match_the_verified_facts() -> None:
-    assert {n: len(r) for n, r in FROZEN_RESOURCES.items()} == {"network": 32, "data": 23, "app": 45}
+    assert {n: len(r) for n, r in FROZEN_RESOURCES.items()} == {"network": 32, "data": 22, "app": 45}
 
 
 def test_frozen_list_matches_git_baseline() -> None:
@@ -307,14 +311,27 @@ def test_frozen_list_matches_git_baseline() -> None:
     added = {"SessionLogGroup", "SessionDocument"}  # added after the baseline (session logging owned here)
     # Removed after the baseline: the own log buckets (the shared add-ons bucket is used instead).
     removed = {"AlbLogsBucket", "AlbLogsBucketPolicy", "ServerLogsBucket", "ServerLogsBucketPolicy"}
+    del actual["data"]["AlertsEmailSubscription"]  # moved to the foundation root
     actual["app"] = {k: t for k, t in actual["app"].items() if k not in removed}
     assert actual == {n: {k: t for k, t in r.items() if k not in added} for n, r in FROZEN_RESOURCES.items()}
 
 
-def test_roots_hold_only_nested_stack_resources(templates: Any) -> None:
-    for key in ("root-foundation", "root-app"):
-        types = {k: v["Type"] for k, v in templates[key]["Resources"].items()}
-        assert set(types.values()) == {"AWS::CloudFormation::Stack"}, key
+def nested_stacks(root: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in root["Resources"].items() if v["Type"] == "AWS::CloudFormation::Stack"}
+
+
+def test_roots_hold_nested_stacks_and_the_listed_resources_only(templates: Any) -> None:
+    for key, expected in ROOT_OWN_RESOURCES.items():
+        stacks = nested_stacks(templates[key])
+        own = {k: v["Type"] for k, v in templates[key]["Resources"].items() if k not in stacks}
+        assert own == expected, key
+
+
+def test_no_noecho_parameter_in_a_nested_template(templates: Any) -> None:
+    hidden = [
+        (n, p) for n in NESTED_NAMES for p, s in templates[f"nested/{n}"]["Parameters"].items() if s.get("NoEcho")
+    ]
+    assert hidden == []
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -469,7 +486,7 @@ def test_registry_nested_stacks_match_root_template_in_order(
     registry: Any, templates: Any, root_name: Any, key: Any
 ) -> None:
     root_reg = registry["roots"][root_name]
-    stacks = templates[key]["Resources"]
+    stacks = nested_stacks(templates[key])
     assert [n["logicalId"] for n in root_reg["nestedStacks"]] == list(stacks)
     for nested in root_reg["nestedStacks"]:
         url = stacks[nested["logicalId"]]["Properties"]["TemplateURL"]
@@ -604,7 +621,7 @@ def test_optional_foundation_outputs_use_a_sentinel_not_empty(registry: Any, tem
 
 @pytest.mark.parametrize("root_key", ["root-foundation", "root-app"])
 def test_root_passes_every_required_nested_parameter_and_only_declared_ones(templates: Any, root_key: Any) -> None:
-    for logical_id, stack in templates[root_key]["Resources"].items():
+    for logical_id, stack in nested_stacks(templates[root_key]).items():
         nested = templates[f"nested/{Path(stack['Properties']['TemplateURL']).stem}"]
         declared = nested["Parameters"]
         passed = stack["Properties"]["Parameters"]
@@ -616,7 +633,7 @@ def test_root_passes_every_required_nested_parameter_and_only_declared_ones(temp
 @pytest.mark.parametrize("root_key", ["root-foundation", "root-app"])
 def test_root_parameter_references_resolve(templates: Any, root_key: Any) -> None:
     tpl = templates[root_key]
-    for logical_id, stack in tpl["Resources"].items():
+    for logical_id, stack in nested_stacks(tpl).items():
         for pname, value in stack["Properties"]["Parameters"].items():
             if "Ref" in value:
                 ref = value["Ref"]

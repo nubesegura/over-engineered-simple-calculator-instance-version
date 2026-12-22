@@ -18,12 +18,6 @@ Parameters:
     Type: String
     Description: Name of the baseline IAM permissions boundary policy attached to every role.
     AllowedPattern: ^iamp-[a-z0-9]+-baseline-boundary-org$
-  SupportEmail:
-    Type: String
-    Description: Address that receives the alerts. Passed by the deploy workflow from a secret; never stored in a file or shown in an output.
-    NoEcho: true
-    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
-    ConstraintDescription: Must be an email address.
   KmsDeletionWindowDays:
     Type: Number
     Description: Pending deletion window of the key in days (7 dev, 30 prod).
@@ -764,7 +758,7 @@ Resources:
                 "aws:SecureTransport": "false"
 
   # ---------------------------------------------------------------------------
-  # Alerts topic with the email subscription (confirmation by the recipient).
+  # Alerts topic. The email subscription lives in root-foundation.yaml.
   # ---------------------------------------------------------------------------
   AlertsTopic:
     Type: AWS::SNS::Topic
@@ -826,13 +820,6 @@ Resources:
             Condition:
               Bool:
                 "aws:SecureTransport": "false"
-
-  AlertsEmailSubscription:
-    Type: AWS::SNS::Subscription
-    Properties:
-      TopicArn: !Ref AlertsTopic
-      Protocol: email
-      Endpoint: !Ref SupportEmail
 
 Outputs:
   KeyArn:
