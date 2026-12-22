@@ -16,16 +16,17 @@ from botocore.exceptions import ClientError
 from test_cfn_deploy import environ, parameters, run_deploy
 
 import cfn_destroy
-from deploy_world import World
+from deploy_world import FakeEc2, World
 from fakes import FakeFactory, Output
 from iac_common import ScriptError
 from mask import Masker
 
 
-class Nat:
+class Nat(FakeEc2):
     """EC2 fake: the NAT gateway count follows the switch."""
 
     def __init__(self) -> None:
+        super().__init__()
         self.live = 0
 
     def describe_nat_gateways(self, **kwargs: Any) -> dict[str, Any]:

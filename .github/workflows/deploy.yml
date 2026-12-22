@@ -141,7 +141,7 @@ jobs:
 
       # The script runs the order of ADR 0008: instance bundle (built for aarch64 on this runner, named by the
       # commit id GITHUB_SHA that the runner sets, uploaded with its SHA-256), foundation change set (guard,
-      # execute), prod stack policies, NAT on, app change set (guard, execute). Modes review-only and evidence
+      # execute), prod stack policies, default security group, NAT on, app change set (guard, execute). Modes review-only and evidence
       # stop after the change sets and execute nothing. In prod the gate PROD_NESTED_POLICY_REHEARSAL must hold
       # the value written after the dev rehearsal.
       - name: Deploy
