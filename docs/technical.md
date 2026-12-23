@@ -47,7 +47,7 @@ Names only; values are never stored in the repository.
 
 | Scope | Secrets | Variables |
 |---|---|---|
-| Environments `dev`, `prod` | `ROLE_ARN`, `AWS_ACCOUNT_ID`, `SUPPORT_EMAIL` | `AWS_REGION` (`us-east-2`), `COGNITO_USER_POOL_ID`, `COGNITO_APP_CLIENT_ID`, `ALLOWED_ORIGIN`, `API_HOST_NAME`; `IAC_TOOL` unset or `cloudformation`; `prod`: `PROD_NESTED_POLICY_REHEARSAL` |
+| Environments `dev`, `prod` | `ROLE_ARN`, `AWS_ACCOUNT_ID`, `SUPPORT_EMAIL` | `AWS_REGION` (`us-east-2`), `COGNITO_USER_POOL_ID`, `COGNITO_APP_CLIENT_ID`, `ALLOWED_ORIGIN`, `API_HOST_NAME`; `IAC_TOOL` unset or `cloudformation` (`dev` only: also `terraform`); `prod`: `PROD_NESTED_POLICY_REHEARSAL` |
 | Repository | `CHECKOV_RULES_READ_TOKEN`, `SNYK_TOKEN` (optional) | `DEPLOY_ON_PUSH`, `RUN_CI_ON_GITHUB`, `SKIP_SNYK` |
 
 Non-secret values per environment are in `aws/cloudformation/parameters/<env>-us-east-2.json`.
@@ -96,6 +96,24 @@ its two scaling policies and its drain hook also pass if their only possible cau
 
 The smoke test connects to the load balancer with the `API_HOST_NAME` name (certificate validation on) and requires health
 `200` and `401 UNAUTHORIZED` for an `add` without token on both prefixes.
+
+## Terraform path (dev)
+
+With the variable `IAC_TOOL=terraform`, Deploy DEV and Destroy DEV use the units of `aws/terraform` instead of the two
+CloudFormation roots, which must not exist. Deploy modes are `deploy` and `review-only` (plans and checks, applies nothing).
+Order: network, data, nat-scheduler, NAT on, edge, compute, instance refresh, alarms, smoke test. Destroy DEV turns the NAT
+off and then destroys alarms, compute, edge, nat-scheduler, data and network with saved destroy plans.
+
+- **An instance refresh is active** (the run stops before compute or before a destroy):
+  `aws autoscaling describe-instance-refreshes --auto-scaling-group-name asg-useast2-oecalc-instance-dev`, then
+  `aws autoscaling rollback-instance-refresh --auto-scaling-group-name asg-useast2-oecalc-instance-dev`, wait for
+  `RollbackSuccessful` and run again.
+- **NAT schedules:** on, as in the CloudFormation version. During a first creation the run keeps them off until the servers
+  exist and turns the gateway off if it fails. Destroy DEV refuses from 07:30 to 08:20 (America/Panama).
+- **State lock left by a canceled or timed-out job:** the next run says the state is locked. After checking that no run is
+  active, the owner runs `terragrunt force-unlock <lock-id>` in that unit folder.
+- **The first creation of the group fails:** the group stays tainted, so the next plan replaces it and the plan check stops
+  the run. Fix the cause, then the owner destroys the `compute` unit and runs the deployment again.
 
 ## Dev NAT schedule
 

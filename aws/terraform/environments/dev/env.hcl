@@ -29,8 +29,9 @@ locals {
   alert_email = get_env("SUPPORT_EMAIL", "")
 
   # --- NAT switch ---
-  # Off until the first servers run; one value for the three schedules.
-  nat_schedule_enabled = false
+  # One value for the three schedules: on, as in the CloudFormation version. The pipeline keeps them off only while the
+  # first servers are created (TG_NAT_SCHEDULE_ENABLED=false) and turns them on in the same run.
+  nat_schedule_enabled = get_env("TG_NAT_SCHEDULE_ENABLED", "true") != "false"
   nat_on_schedule      = "cron(0 8 * * ? *)"  # 08:00 on
   nat_check_schedule   = "cron(15 8 * * ? *)" # 08:15 check
   nat_off_schedule     = "cron(0 22 * * ? *)" # 22:00 off

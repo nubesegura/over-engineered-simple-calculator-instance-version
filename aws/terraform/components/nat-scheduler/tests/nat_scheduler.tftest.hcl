@@ -34,7 +34,7 @@ variables {
   check_schedule            = "cron(15 8 * * ? *)"
   off_schedule              = "cron(0 22 * * ? *)"
   time_zone                 = "America/Panama"
-  schedule_enabled          = false
+  schedule_enabled          = true
   vpc_id                    = "vpc-00000000000000000"
   public_subnet_id          = "subnet-00000000000000000"
   private_route_table_id    = "rtb-00000000000000000"
@@ -44,7 +44,7 @@ variables {
   artifact                  = { bucket = "mock", key = "mock.zip", sha256_b64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }
 }
 
-run "names_and_schedules_off" {
+run "names_and_schedules_on" {
   command = apply
 
   assert {
@@ -57,7 +57,7 @@ run "names_and_schedules_off" {
   }
 
   assert {
-    condition     = aws_scheduler_schedule.check.state == "DISABLED"
+    condition     = aws_scheduler_schedule.check.state == "ENABLED"
     error_message = "The check schedule must follow the enabled value of the other two."
   }
 }

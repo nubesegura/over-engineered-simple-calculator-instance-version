@@ -238,3 +238,11 @@ def test_main_input_errors_return_two_and_an_unexpected_error_is_hidden(
     assert code == 1
     assert "RuntimeError" in err
     assert "123456789012" not in err
+
+
+def test_the_terraform_path_reads_the_load_balancer_from_the_edge_unit(tmp_path: Path, aws_tree: Path) -> None:
+    (tmp_path / "edge.json").write_text(f'{{"dns_name": {{"value": "{ALB}"}}}}', encoding="utf-8")
+    curl = ScriptedCurl(HEALTH, DENIED, DENIED)
+    argv = ["--env", "dev", "--tf-outputs", str(tmp_path)]
+    assert smoke_test.main(argv, curl=curl, aws_root=aws_tree, environ={"API_HOST_NAME": HOST}) == 0
+    assert f"{HOST}:443:{ALB}:443" in curl.commands[0]

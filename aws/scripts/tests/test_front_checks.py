@@ -220,14 +220,26 @@ def test_an_unknown_identity_stops_the_account_dependent_checks(aws_tree: Path) 
 # -- single checks -----------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("value", "ok"), [("", True), (" cloudformation ", True), ("terraform", False)])
-def test_iac_tool(value: str, ok: bool) -> None:
+@pytest.mark.parametrize(
+    ("value", "env", "ok"),
+    [("", "prod", True), (" cloudformation ", "prod", True), ("terraform", "dev", True), ("terraform", "prod", False)]
+    + [("cdk", "dev", False)],
+)
+def test_iac_tool(value: str, env: str, ok: bool) -> None:
     if ok:
-        front_checks.check_iac_tool({"IAC_TOOL": value})
+        front_checks.check_iac_tool({"IAC_TOOL": value}, env)
     else:
         with pytest.raises(front_checks.FrontCheckError, match="must be cloudformation") as caught:
-            front_checks.check_iac_tool({"IAC_TOOL": value})
-        assert value not in str(caught.value)
+            front_checks.check_iac_tool({"IAC_TOOL": value}, env)
+        assert "cdk" not in str(caught.value)
+
+
+def test_terraform_refuses_while_a_cloudformation_stack_exists(aws_tree: Path) -> None:
+    environ = {**ENVIRON, "IAC_TOOL": "terraform"}
+    report, _ = run(world(), "dev", aws_tree, environ=environ)
+    assert report.failures == []
+    report, _ = run(world(cloudformation=Stacks({APP})), "dev", aws_tree, environ=environ)
+    assert any("CloudFormation stacks of dev exist" in message for message in report.failures)
 
 
 def test_secrets_present_names_only_the_empty_ones() -> None:
