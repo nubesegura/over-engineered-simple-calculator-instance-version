@@ -2,3 +2,4 @@
 # tag that is not recorded here or whose commit differs.
 v0.4.0 de5eae86b2a7afb400fc278e29ebc762017fec1b
 v0.5.0 918c45c3ad3e823868f9c40b4dec919a6ce822b6
+v0.6.0 7b3342eec1aa083d48b115f01227f3babad43335
