@@ -1,7 +1,7 @@
 name: AWS CI
 
 # Quality gate of the AWS root: the Python code (core/calculator_core and aws/src), the CloudFormation and SAM
-# templates (offline) and the deploy scripts with their tests. No AWS credentials, no environment, no secrets
+# templates (offline), the Terraform path (offline) and the deploy scripts with their tests. No AWS credentials, no environment, no secrets
 # (S-01, S-02). The organization rules scan of the templates runs on its own, in custom-rules-scan.yml.
 # ci.yml calls it (pull requests, and the deploy workflows through ci.yml); it has no trigger of its own.
 # Every job only sets up Python and calls `bash scripts/ci_local.sh <job>`; the commands and the pinned tool
@@ -56,6 +56,25 @@ jobs:
         env:
           REPO_NAME: ${{ github.event.repository.name }}
         run: bash scripts/ci_local.sh cloudformation
+
+  terraform:
+    name: AWS Terraform (format, block pins, validate, mocked tests)
+    if: vars.RUN_CI_ON_GITHUB != 'false' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup tools
+        uses: ./.github/actions/setup-iac
+        with:
+          terraform: "true"
+
+      - name: Terraform checks
+        run: bash scripts/ci_local.sh terraform
 
   scripts:
     name: AWS scripts (ruff, mypy, pytest, workflow lock tests, instance assets)

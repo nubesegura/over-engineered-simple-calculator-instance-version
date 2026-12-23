@@ -1,7 +1,7 @@
 {
  "title": "Instance version: GitHub Actions pipelines",
  "subtitle": "Eight workflows: the CI gate (ci.yml with aws-ci.yml), the deploy workflows for dev and prod with the reusable deploy.yml, the dev destroy, the custom rules scan and the security scan. Dev was deployed from these templates and tested end to end on 2026-12-22; prod has never been deployed. The destroy mode of Destroy DEV was not exercised as of that date.",
- "asOf": "2026-12-22",
+ "asOf": "2026-12-23",
  "source": ".github/workflows/*.yml, .github/actions/*/action.yml, scripts/ci_local.sh and aws/scripts (develop)",
  "files": {
   "ci.yml": {
@@ -12,7 +12,7 @@
    ]
   },
   "aws-ci.yml": {
-   "role": "Quality gate of the AWS root: the Python code (core and aws/src), the CloudFormation templates offline and the deploy scripts. Three parallel jobs, each calling bash scripts/ci_local.sh <job>. No trigger of its own; each run has its own concurrency group.",
+   "role": "Quality gate of the AWS root: the Python code (core and aws/src), the CloudFormation templates offline, the Terraform path offline and the deploy scripts. Four parallel jobs, each calling bash scripts/ci_local.sh <job>. No trigger of its own; each run has its own concurrency group.",
    "triggers": [
     "workflow_call from ci.yml"
    ]
@@ -384,6 +384,57 @@
      "do": "shellcheck --severity=warning on every versioned .sh file (skipped when shellcheck is missing).",
      "steps": [
       "Scripts checks"
+     ]
+    }
+   ]
+  },
+  "tf": {
+   "file": "aws-ci.yml",
+   "job": "terraform",
+   "name": "Terraform (offline)",
+   "meta": "ubuntu-latest, 20 min, Python 3.14, pinned Terraform and Terragrunt, no environment, no secrets, no AWS access (no AWS call); runs if the repository variable RUN_CI_ON_GITHUB is not 'false' (a manual deploy run ignores it)",
+   "summary": "Runs bash scripts/ci_local.sh terraform: format, block pins, the empty state bucket check, then validate and mocked tests of every component, without a backend.",
+   "tasks": [
+    {
+     "t": "Check out the repository",
+     "do": "Without persisted credentials.",
+     "steps": [
+      "Checkout repository"
+     ]
+    },
+    {
+     "t": "Set up the tools",
+     "do": "Python, Terraform and Terragrunt at the versions of scripts/ci/versions.env.",
+     "steps": [
+      "Setup tools"
+     ]
+    },
+    {
+     "t": "Check the format",
+     "do": "terraform fmt -check and terragrunt hcl fmt --check.",
+     "steps": [
+      "Terraform checks"
+     ]
+    },
+    {
+     "t": "Check the block pins",
+     "do": "Every block source is a release tag whose commit is recorded in aws/terraform/block-pins.txt.",
+     "steps": [
+      "Terraform checks"
+     ]
+    },
+    {
+     "t": "Require a state bucket name",
+     "do": "The configuration must stop when TG_STATE_BUCKET is empty.",
+     "steps": [
+      "Terraform checks"
+     ]
+    },
+    {
+     "t": "Validate and test components",
+     "do": "init without a backend with the provider lock of the dev unit, validate and terraform test with a mocked provider.",
+     "steps": [
+      "Terraform checks"
      ]
     }
    ]
@@ -951,21 +1002,26 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "scan",
      "stage": "scan",
-     "lane": 6,
+     "lane": 7,
      "name": "Custom rules scan",
      "note": "Environment dev for develop, prod for main."
     },
     {
      "id": "drift",
      "stage": "ss_drift",
-     "lane": 7
+     "lane": 8
     },
     {
      "id": "pip",
      "stage": "ss_pip",
-     "lane": 8
+     "lane": 9
     },
     {
      "id": "snyk",
@@ -973,19 +1029,19 @@
      "after": [
       "pip"
      ],
-     "lane": 8,
+     "lane": 9,
      "outcome": "skipped",
      "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice."
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 9
+     "lane": 10
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 10
+     "lane": 11
     }
    ]
   },
@@ -1041,9 +1097,14 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "scan",
      "stage": "scan",
-     "lane": 6,
+     "lane": 7,
      "name": "Custom rules scan",
      "note": "Skipped: Dependabot opened the pull request.",
      "outcome": "skipped"
@@ -1051,7 +1112,7 @@
     {
      "id": "drift",
      "stage": "ss_drift",
-     "lane": 7,
+     "lane": 8,
      "skip": [
       1,
       2,
@@ -1062,7 +1123,7 @@
     {
      "id": "pip",
      "stage": "ss_pip",
-     "lane": 8
+     "lane": 9
     },
     {
      "id": "snyk",
@@ -1070,19 +1131,19 @@
      "after": [
       "pip"
      ],
-     "lane": 8,
+     "lane": 9,
      "outcome": "skipped",
      "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice."
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 9
+     "lane": 10
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 10
+     "lane": 11
     }
    ]
   },
@@ -1144,6 +1205,12 @@
      "via": "ci.yml",
      "outcome": "skipped",
      "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6,
+     "outcome": "skipped"
     }
    ]
   },
@@ -1208,6 +1275,12 @@
      "via": "ci.yml",
      "outcome": "skipped",
      "note": "The job condition is false: RUN_CI_ON_GITHUB is 'false'."
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6,
+     "outcome": "skipped"
     }
    ]
   },
@@ -1267,22 +1340,28 @@
      "outcome": "canceled"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6,
+     "outcome": "canceled"
+    },
+    {
      "id": "scan",
      "stage": "scan",
-     "lane": 6,
+     "lane": 7,
      "name": "Custom rules scan",
      "note": "No concurrency setting in custom-rules-scan.yml: the older scan still finishes."
     },
     {
      "id": "drift",
      "stage": "ss_drift",
-     "lane": 7,
+     "lane": 8,
      "outcome": "canceled"
     },
     {
      "id": "pip",
      "stage": "ss_pip",
-     "lane": 8,
+     "lane": 9,
      "outcome": "canceled"
     },
     {
@@ -1291,20 +1370,20 @@
      "after": [
       "pip"
      ],
-     "lane": 8,
+     "lane": 9,
      "outcome": "skipped",
      "note": "Never starts: it waits for pip-audit, which is canceled (and SKIP_SNYK is true)."
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 9,
+     "lane": 10,
      "outcome": "canceled"
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 10,
+     "lane": 11,
      "outcome": "canceled"
     }
    ]
@@ -1360,6 +1439,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1414,6 +1498,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1468,6 +1557,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1522,6 +1616,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1576,6 +1675,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1630,6 +1734,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1684,6 +1793,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1739,6 +1853,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1793,6 +1912,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1847,6 +1971,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1901,6 +2030,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -1955,6 +2089,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -2009,6 +2148,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -2063,6 +2207,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -2117,6 +2266,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -2171,6 +2325,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -2225,6 +2384,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -2279,6 +2443,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -2333,6 +2502,11 @@
      "outcome": "failed",
      "failAt": 5,
      "note": "pytest prints the failing test."
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -2387,6 +2561,11 @@
      "outcome": "failed",
      "failAt": 6,
      "note": "check_instance_assets.py names the file."
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -2441,6 +2620,11 @@
      "outcome": "failed",
      "failAt": 7,
      "note": "Info notes do not fail."
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -2499,6 +2683,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -2508,7 +2697,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml"
     },
@@ -2602,6 +2792,12 @@
      "note": "The ci job of deploy-dev.yml is skipped: DEPLOY_ON_PUSH is not 'true'."
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6,
+     "outcome": "skipped"
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -2611,7 +2807,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml",
      "outcome": "skipped",
@@ -2640,19 +2837,19 @@
     {
      "id": "scan",
      "stage": "scan",
-     "lane": 6,
+     "lane": 7,
      "name": "Custom rules scan",
      "note": "Always runs on a push. Environment dev for develop, prod for main."
     },
     {
      "id": "drift",
      "stage": "ss_drift",
-     "lane": 7
+     "lane": 8
     },
     {
      "id": "pip",
      "stage": "ss_pip",
-     "lane": 8
+     "lane": 9
     },
     {
      "id": "snyk",
@@ -2660,20 +2857,20 @@
      "after": [
       "pip"
      ],
-     "lane": 8,
+     "lane": 9,
      "outcome": "skipped",
      "note": "SKIP_SNYK is not 'false': the job is skipped; pip-audit writes a notice."
     },
     {
      "id": "leaks",
      "stage": "ss_gitleaks",
-     "lane": 9,
+     "lane": 10,
      "note": "Scans the commits of the push."
     },
     {
      "id": "dep",
      "stage": "ss_dep",
-     "lane": 10
+     "lane": 11
     }
    ]
   },
@@ -2732,6 +2929,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -2741,7 +2943,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-prod.yml",
      "approval": "Manual approval of the prod GitHub environment (if required reviewers are configured in it)"
@@ -2831,6 +3034,12 @@
      "via": "ci.yml",
      "outcome": "skipped",
      "note": "The branch filter does not match, so nothing starts."
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6,
+     "outcome": "skipped"
     }
    ]
   },
@@ -2887,6 +3096,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -2896,7 +3110,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml"
     },
@@ -2976,6 +3191,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -2985,7 +3205,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml"
     },
@@ -3070,6 +3291,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3079,7 +3305,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml"
     },
@@ -3164,6 +3391,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3173,7 +3405,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-prod.yml",
      "approval": "Manual approval of the prod GitHub environment (if required reviewers are configured in it)"
@@ -3255,6 +3488,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3264,7 +3502,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml",
      "outcome": "failed",
@@ -3344,6 +3583,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3353,7 +3597,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-prod.yml",
      "approval": "Manual approval of the prod GitHub environment (if required reviewers are configured in it)",
@@ -3434,6 +3679,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3443,7 +3693,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-prod.yml",
      "approval": "Manual approval of the prod GitHub environment (if required reviewers are configured in it)",
@@ -3528,6 +3779,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3537,7 +3793,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml",
      "outcome": "skipped",
@@ -3618,6 +3875,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3627,7 +3889,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml",
      "outcome": "failed",
@@ -3707,6 +3970,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3716,7 +3984,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml"
     },
@@ -3795,6 +4064,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3804,7 +4078,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml"
     },
@@ -3883,6 +4158,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3892,7 +4172,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml"
     },
@@ -3971,6 +4252,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -3980,7 +4266,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-prod.yml",
      "approval": "Manual approval of the prod GitHub environment (if required reviewers are configured in it)"
@@ -4060,6 +4347,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -4069,7 +4361,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml"
     },
@@ -4150,6 +4443,11 @@
      "via": "ci.yml"
     },
     {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
      "id": "prep",
      "stage": "d_prep",
      "lane": 0,
@@ -4159,7 +4457,8 @@
       "docs",
       "py",
       "cfn",
-      "scr"
+      "scr",
+      "tf"
      ],
      "via": "deploy-dev.yml"
     },
@@ -4217,7 +4516,12 @@
      "after": [
       "xguard"
      ],
-     "skip": [1, 2, 3, 4]
+     "skip": [
+      1,
+      2,
+      3,
+      4
+     ]
     }
    ]
   },
@@ -4408,7 +4712,7 @@
    "group": "Called by another workflow",
    "title": "CI called as the deploy gate",
    "desc": "deploy-dev.yml and deploy-prod.yml call ci.yml before deploy.yml. The called run has its own concurrency group.",
-   "result": "All six jobs must pass before the deploy job starts.",
+   "result": "All seven jobs must pass before the deploy job starts.",
    "trigger": {
     "type": "call",
     "title": "deploy-dev.yml or deploy-prod.yml calls ci.yml",
@@ -4451,6 +4755,11 @@
      "stage": "scr",
      "lane": 5,
      "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
     }
    ]
   },
@@ -4459,7 +4768,7 @@
    "group": "Called by another workflow",
    "title": "AWS CI called by ci.yml",
    "desc": "aws-ci.yml has no trigger of its own: ci.yml calls it on pull requests and in deploy runs.",
-   "result": "Three parallel jobs: Python, CloudFormation and deploy scripts.",
+   "result": "Four parallel jobs: Python, CloudFormation, Terraform and deploy scripts.",
    "trigger": {
     "type": "call",
     "title": "ci.yml calls aws-ci.yml",
@@ -4482,6 +4791,11 @@
      "id": "scr",
      "stage": "scr",
      "lane": 2
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 3
     }
    ]
   },

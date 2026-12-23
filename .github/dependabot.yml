@@ -31,6 +31,20 @@ updates:
       - '*'
     multi-ecosystem-group: weekly
 
+  # Provider of the Terraform components; the block tags are recorded by hand in aws/terraform/block-pins.txt.
+  - package-ecosystem: terraform
+    directories:
+      - /aws/terraform/components/network
+      - /aws/terraform/environments/dev/network
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+
   # Actions are pinned by commit SHA: Dependabot bumps the SHA and the version comment.
   - package-ecosystem: github-actions
     directories:
