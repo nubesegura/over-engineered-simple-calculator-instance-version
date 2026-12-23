@@ -89,4 +89,14 @@ run "names_and_user_data" {
     )
     error_message = "The user data holds no secret and the template names no bucket."
   }
+
+  # The server role signals no stack, asks for no target health and completes the hooks of this group only.
+  assert {
+    condition = (
+      !strcontains(aws_iam_role_policy.runtime.policy, "cloudformation:") &&
+      !strcontains(aws_iam_role_policy.runtime.policy, "DescribeTargetHealth") &&
+      strcontains(aws_iam_role_policy.runtime.policy, "autoScalingGroupName/asg-useast2-oecalc-instance-dev\"")
+    )
+    error_message = "The runtime policy is wider than accepted or names another group."
+  }
 }

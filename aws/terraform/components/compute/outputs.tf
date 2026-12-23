@@ -17,3 +17,8 @@ output "session_document_name" {
   description = "Session Manager preferences document."
   value       = aws_ssm_document.session.name
 }
+
+output "api_log_group_name" {
+  description = "API log group (alarms)."
+  value       = aws_cloudwatch_log_group.this["api"].name
+}
