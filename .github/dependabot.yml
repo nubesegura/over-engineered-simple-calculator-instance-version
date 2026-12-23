@@ -34,7 +34,9 @@ updates:
   # Provider of the Terraform components; the block tags are recorded by hand in aws/terraform/block-pins.txt.
   - package-ecosystem: terraform
     directories:
+      - /aws/terraform/components/data
       - /aws/terraform/components/network
+      - /aws/terraform/environments/dev/data
       - /aws/terraform/environments/dev/network
     patterns:
       - '*'

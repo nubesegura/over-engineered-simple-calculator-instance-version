@@ -228,8 +228,10 @@ Resources and permissions:
 13. The switch role has the shared NAT statements: deletion is limited by three tags (`Name`, `repo-name`, `env-type`) and no longer by
     `project-name`; it does not describe subnets or addresses. Its inline policy has another name.
 14. The key and topic policies accept alarms of the whole account, not only those named `alrm-...-instance-*`.
-15. The key policy follows the shared block: administration uses `kms:Create*` and adds `kms:RotateKeyOnDemand`; grants are limited to the
-    services of the workload. Without TLS the queues deny every action, not a list of six. Statement ids change.
+15. The key policy follows the shared block: administration uses `kms:Create*` and adds `kms:RotateKeyOnDemand`. `kms:Create*` includes
+    `kms:CreateGrant` without a condition for the key administrators; only the usage statement limits grants to the services of the
+    workload. The key has no CloudWatch Logs statement, because no `dev` log group uses it. Without TLS the queues deny every action,
+    not a list of six. Statement ids change and the topic policy gains an `Id`.
 16. The default security group is emptied by a resource, not by a pipeline step, and loses its `Name` tag.
 17. The application security groups gain a `Name` tag, and the switch function and its role have other or no descriptions.
 18. Queues keep the default receive wait of 0 s; the worker already asks for long polling in each call.

@@ -8,6 +8,7 @@ from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from calculator_aws.adapters.outbound.autoscaling_lifecycle import NoActiveLifecycleActionError
@@ -82,6 +83,7 @@ class Harness:
         self.beats = 0
         self.waits: list[float] = []
         self.pauses: list[float] = []
+        self.pause: Callable[[float], object] = self.pauses.append
         self.handle: Callable[[str], bool] = lambda body: body != "bad"
         self.beat: Callable[[], None] = self._count_beat
         self.clock_value = 0.0
@@ -102,7 +104,7 @@ class Harness:
             alive=self.alive,
             clock=lambda: self.clock_value,
             wait=self.waits.append,
-            pause=self.pauses.append,
+            pause=self.pause,
             drain_budget=self.drain_budget,
         )
 
@@ -265,7 +267,7 @@ def test_an_action_that_is_not_active_yet_is_retried_until_it_completes(
 
     assert harness.queue.deleted == []
     assert len(harness.lifecycle.completed) == 7
-    assert harness.pauses == [5.0] * 6
+    assert harness.pauses == [10.0] + [5.0] * 6
     assert "Lifecycle action completed" in caplog.text
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
@@ -281,7 +283,7 @@ def test_an_action_that_never_becomes_active_ends_in_one_warning(
         harness.loop().run()
 
     assert len(harness.lifecycle.completed) == 18
-    assert sum(harness.pauses) < 90
+    assert sum(harness.pauses[1:]) < 90
     assert [r.levelno for r in caplog.records] == [logging.WARNING]
 
 
@@ -300,6 +302,91 @@ def test_a_stop_without_an_announced_termination_never_waits(
     assert len(harness.lifecycle.completed) == calls
     assert harness.pauses == []
     assert caplog.records == []
+
+
+def test_the_drain_line_is_written_and_flushed_before_the_call(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    harness = Harness([])
+    harness.metadata.states = ["Terminated"]
+    seen: list[tuple[list[float], bool]] = []
+
+    def complete(instance_id: str) -> None:
+        seen.append((list(harness.pauses), "Drain finished, completing" in caplog.text))
+
+    harness.lifecycle.complete = complete  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.INFO):
+        harness.loop().run()
+
+    assert seen == [([10.0], True)]
+
+
+def test_the_flush_wait_is_skipped_when_the_hook_time_is_almost_over() -> None:
+    harness = Harness([[message("slow")]])
+    harness.metadata.states = ["InService", "Terminated"]
+
+    def slow_handle(body: str) -> bool:
+        harness.stop.set()
+        harness.clock_value += 76.0  # 14 of the 90 seconds are left
+        return True
+
+    harness.handle = slow_handle
+
+    harness.loop().run()
+
+    assert harness.pauses == []
+    assert harness.lifecycle.completed == ["i-1"]
+
+
+def test_a_stop_signal_before_the_poll_sees_the_termination_still_retries() -> None:
+    harness = Harness([])
+    harness.stop.set()
+    harness.metadata.states = ["Terminated"]
+    harness.lifecycle = RecordingLifecycle(NoActiveLifecycleActionError(), failures=2)
+
+    harness.loop().run()
+
+    assert len(harness.lifecycle.completed) == 3
+
+
+def test_a_failed_instance_id_read_is_retried() -> None:
+    harness = Harness([])
+    harness.metadata.states = ["Terminated"]
+    reads = iter([None, "i-1"])
+    harness.metadata.instance_id = lambda: next(reads)  # type: ignore[method-assign]
+
+    harness.loop().run()
+
+    assert harness.lifecycle.completed == ["i-1"]
+
+
+def test_the_time_limit_ends_the_retries(caplog: pytest.LogCaptureFixture) -> None:
+    harness = Harness([])
+    harness.metadata.states = ["Terminated"]
+    harness.lifecycle = RecordingLifecycle(NoActiveLifecycleActionError())
+
+    def pause(seconds: float) -> None:
+        harness.clock_value += 30.0
+
+    harness.pause = pause
+
+    harness.loop().run()
+
+    assert len(harness.lifecycle.completed) == 4
+
+
+def test_a_final_failure_names_the_aws_error_code(caplog: pytest.LogCaptureFixture) -> None:
+    harness = Harness([])
+    harness.metadata.states = ["Terminated"]
+    denied = ClientError({"Error": {"Code": "AccessDenied"}}, "CompleteLifecycleAction")
+    harness.lifecycle = RecordingLifecycle(denied)
+
+    with caplog.at_level(logging.ERROR):
+        harness.loop().run()
+
+    (record,) = caplog.records
+    assert record.code == "AccessDenied"  # type: ignore[attr-defined]
 
 
 # --- With a real queue (moto) and the real handler -------------------------------------
