@@ -34,11 +34,13 @@ updates:
   # Provider of the Terraform components; the block tags are recorded by hand in aws/terraform/block-pins.txt.
   - package-ecosystem: terraform
     directories:
+      - /aws/terraform/components/alarms
       - /aws/terraform/components/compute
       - /aws/terraform/components/data
       - /aws/terraform/components/edge
       - /aws/terraform/components/network
       - /aws/terraform/components/nat-scheduler
+      - /aws/terraform/environments/dev/alarms
       - /aws/terraform/environments/dev/compute
       - /aws/terraform/environments/dev/data
       - /aws/terraform/environments/dev/edge
