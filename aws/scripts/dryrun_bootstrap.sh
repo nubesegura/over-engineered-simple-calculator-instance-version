@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dry run of aws/instance/user-data.sh and bootstrap.sh with stubbed commands (task 12.2).
+# Dry run of the user data (CloudFormation and Terraform) and bootstrap.sh with stubbed commands (task 12.2).
 #
 # Usage: aws/scripts/dryrun_bootstrap.sh            (Linux; any architecture)
 # Each case runs in its own mount namespace (unshare, as the mapped root user when not root) where /etc,
@@ -9,13 +9,16 @@
 # Cases: a SHA-256 mismatch aborts before extraction; an unhealthy target and a failing local health check
 # send the failure signal; a healthy target sends the success signal; a failed signal call is ignored;
 # the key stays on tmpfs with mode 0600 and never reaches the logs; prod and dev environment files differ.
+# The hook-* cases use the launch hook mode: CONTINUE after the local check without asking for the target, ABANDON on a
+# failed local check or a bad bundle, and a failed hook call is tried three times and ignored.
 
 # shellcheck disable=SC2016  # the stub bodies are written with single quotes on purpose
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/../.." && pwd)"
-cases=(mismatch healthy unhealthy local-unhealthy signal-failure-ignored prod)
+cases=(mismatch healthy unhealthy local-unhealthy signal-failure-ignored prod
+  hook-healthy hook-local-unhealthy hook-mismatch hook-signal-failure-ignored)
 
 if [[ "${1:-}" != "--inner" ]]; then
   failures=0
@@ -56,6 +59,7 @@ stub aws 'echo "aws $*" >> "$STUB_LOG"
 case "$1 $2" in
   "s3 cp") cp "$STUB_BUNDLE" "$4" ;;
   "elbv2 describe-target-health") cat "$STUB_TARGET_STATE" ;;
+  "autoscaling complete-lifecycle-action") [[ "${STUB_SIGNAL_FAIL:-0}" == 1 ]] && exit 1; exit 0 ;;
 esac'
 stub cfn-signal 'echo "cfn-signal $*" >> "$STUB_LOG"; [[ "${STUB_SIGNAL_FAIL:-0}" == 1 ]] && exit 1; exit 0'
 stub dnf 'echo "dnf $*" >> "$STUB_LOG"'
@@ -89,16 +93,35 @@ health_code="200"
 target_state="healthy"
 signal_fail="0"
 case "$case_name" in
-  mismatch) bundle_sha="$(printf '0%.0s' {1..64})" ;;
+  mismatch | hook-mismatch) bundle_sha="$(printf '0%.0s' {1..64})" ;;
   unhealthy) target_state="unhealthy" ;;
-  local-unhealthy) health_code="503" ;;
-  signal-failure-ignored) signal_fail="1" ;;
+  local-unhealthy | hook-local-unhealthy) health_code="503" ;;
+  signal-failure-ignored | hook-signal-failure-ignored) signal_fail="1" ;;
   prod) env_type="prod" ;;
 esac
 
 # Render the placeholders of the user data the way the template would.
-rendered="$(cat "$repo_root/aws/instance/user-data.sh")"
+user_data="$repo_root/aws/instance/user-data.sh"
+[[ "$case_name" != hook-* ]] || user_data="$repo_root/aws/terraform/components/compute/user-data.sh.tftpl"
+rendered="$(cat "$user_data")"
 fill() { rendered="${rendered//"\${$1}"/$2}"; }
+# Terraform names.
+fill artifacts_bucket_name test-bucket
+fill bundle_key "over-engineered-simple-calculator-instance-version/$env_type/dryrun.tar.gz"
+fill bundle_sha256 "$bundle_sha"
+fill env_type "$env_type"
+fill allowed_origin "https://app.example.invalid"
+fill cognito_user_pool_id us-east-2_Example
+fill cognito_app_client_id abcdefghijklmnopqrstuvwxyz
+fill aws_region us-east-2
+fill history_table_name table-example
+fill history_index_name index-example
+fill event_bus_name bus-example
+fill history_queue_url https://sqs.example.invalid/queue-example
+fill auto_scaling_group_name asg-example
+fill drain_hook_name hook-example
+fill launch_hook_name launch-hook-example
+# CloudFormation names.
 fill ArtifactsBucketName test-bucket
 fill BundleKey "over-engineered-simple-calculator-instance-version/$env_type/dryrun.tar.gz"
 fill BundleSha256 "$bundle_sha"
@@ -120,6 +143,7 @@ printf '%s\n' "$rendered" > "$sandbox/user-data.rendered.sh"
 export STUB_LOG="$sandbox/calls.log" STUB_BUNDLE="$sandbox/bundle.tar.gz" STUB_TARGET_STATE="$sandbox/target-state"
 export STUB_HEALTH_CODE="$health_code" STUB_SIGNAL_FAIL="$signal_fail"
 export LOCAL_HEALTH_TIMEOUT=2 LOCAL_POLL_INTERVAL=1 TARGET_POLL_TIMEOUT=3 TARGET_POLL_INTERVAL=1
+export SIGNAL_RETRY_INTERVAL=0
 printf '%s\n' "$target_state" > "$STUB_TARGET_STATE"
 : > "$STUB_LOG"
 export PATH="$sandbox/bin:$PATH"
@@ -182,6 +206,28 @@ case "$case_name" in
     expect "the failure signal was sent" calls "cfn-signal --success false"
     expect "the target was never asked for" no_calls "describe-target-health"
     expect "no success signal" no_calls "cfn-signal --success true"
+    ;;
+  hook-healthy | hook-signal-failure-ignored)
+    expect "exits with success" test "$status" -eq 0
+    expect "the launch hook is completed with CONTINUE" calls "lifecycle-hook-name launch-hook-example .*result CONTINUE --instance-id i-0stub"
+    expect "no ABANDON" no_calls "result ABANDON"
+    expect "no CloudFormation signal" no_calls "^cfn-signal "
+    expect "the target is never asked for" no_calls "describe-target-health"
+    expect "the signal tool is not installed" no_calls "aws-cfn-bootstrap"
+    expect "the drain hook is in the environment file" grep -q "^LIFECYCLE_HOOK_NAME=hook-example$" /etc/calc/calc.env
+    if [[ "$case_name" == "hook-signal-failure-ignored" ]]; then
+      expect "the call is tried three times" test "$(grep -c complete-lifecycle-action "$STUB_LOG")" -eq 3
+      expect "the failed call is ignored" grep -q "launch hook was not completed; ignored" /var/log/calc/system.log
+    fi
+    ;;
+  hook-local-unhealthy | hook-mismatch)
+    expect "exits with an error" test "$status" -ne 0
+    expect "the launch hook is completed with ABANDON" calls "lifecycle-hook-name launch-hook-example .*result ABANDON --instance-id i-0stub"
+    expect "no CONTINUE" no_calls "result CONTINUE"
+    expect "one hook call" test "$(grep -c complete-lifecycle-action "$STUB_LOG")" -eq 1
+    if [[ "$case_name" == "hook-mismatch" ]]; then
+      expect "nothing was extracted" test ! -e /opt/calc/instance
+    fi
     ;;
 esac
 if [[ "$problems" -ne 0 ]]; then

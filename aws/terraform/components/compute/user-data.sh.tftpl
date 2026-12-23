@@ -1,0 +1,60 @@
+#!/bin/bash
+# Launch template user data of the Terraform path. templatefile() fills the dollar-brace placeholders (the file has no
+# other brace expansion on purpose; the comments must not contain any either). Only plain configuration and resource
+# names: no secret. It downloads the bundle, refuses a SHA-256 mismatch before extracting, then runs the bootstrap from
+# the bundle, which completes the launch hook. A failure before that abandons the launch here.
+# shellcheck disable=SC2016
+set -eu -o pipefail
+
+BUNDLE_BUCKET='${artifacts_bucket_name}'
+BUNDLE_KEY='${bundle_key}'
+BUNDLE_SHA256='${bundle_sha256}'
+export ENVIRONMENT='${env_type}'
+export ALLOWED_ORIGIN='${allowed_origin}'
+export COGNITO_USER_POOL_ID='${cognito_user_pool_id}'
+export COGNITO_APP_CLIENT_ID='${cognito_app_client_id}'
+export AWS_REGION='${aws_region}'
+export HISTORY_TABLE_NAME='${history_table_name}'
+export HISTORY_INDEX_NAME='${history_index_name}'
+export EVENT_BUS_NAME='${event_bus_name}'
+export HISTORY_QUEUE_URL='${history_queue_url}'
+export AUTOSCALING_GROUP_NAME='${auto_scaling_group_name}'
+export LIFECYCLE_HOOK_NAME='${drain_hook_name}'
+export LAUNCH_HOOK_NAME='${launch_hook_name}'
+export SIGNAL_MODE='lifecycle'
+export AWS_DEFAULT_REGION="$AWS_REGION"
+
+TOKEN="$(curl -sf -m 5 --retry 3 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)"
+INSTANCE_ID="$(curl -sf -m 5 --retry 3 -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)"
+export INSTANCE_ID
+
+# Not reached after the exec below: from there on the bootstrap answers the hook.
+abandon_on_error() {
+  local code=$? attempt
+  [[ "$code" -ne 0 ]] || return 0
+  for attempt in 1 2 3; do
+    AWS_MAX_ATTEMPTS=1 aws autoscaling complete-lifecycle-action --lifecycle-hook-name "$LAUNCH_HOOK_NAME" \
+      --auto-scaling-group-name "$AUTOSCALING_GROUP_NAME" --lifecycle-action-result ABANDON \
+      --instance-id "$INSTANCE_ID" --region "$AWS_REGION" \
+      --cli-connect-timeout 5 --cli-read-timeout 10 > /dev/null 2>&1 && break
+    [[ "$attempt" -eq 3 ]] || sleep 5
+  done
+  exit "$code"
+}
+trap abandon_on_error EXIT
+
+fail() {
+  echo "user-data: $1" >&2
+  exit 1
+}
+
+[[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "the bundle SHA-256 is not a lowercase hexadecimal digest"
+work="$(mktemp -d /var/tmp/bundle.XXXXXX)"
+aws s3 cp "s3://$BUNDLE_BUCKET/$BUNDLE_KEY" "$work/bundle.tar.gz" --only-show-errors || fail "bundle download failed"
+echo "$BUNDLE_SHA256  $work/bundle.tar.gz" | sha256sum --check --status || fail "bundle SHA-256 mismatch"
+mkdir -p /opt/calc
+tar -xzf "$work/bundle.tar.gz" -C /opt/calc --no-same-owner || fail "bundle extraction failed"
+rm -rf "$work"
+# A failed exec ends the shell without the trap, so it is checked first.
+[[ -x /opt/calc/instance/bootstrap.sh ]] || fail "bootstrap not found or not executable"
+exec /opt/calc/instance/bootstrap.sh

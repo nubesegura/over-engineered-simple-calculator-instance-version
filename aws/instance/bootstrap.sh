@@ -15,21 +15,59 @@ readonly ENV_DIR="/etc/calc"
 readonly ENV_FILE="$ENV_DIR/calc.env"
 readonly AGENT_CONFIG="/opt/aws/amazon-cloudwatch-agent/etc/calc-agent.json"
 readonly HEALTH_URL="https://127.0.0.1:8443/api/instance/v1/health"
-readonly LOCAL_HEALTH_TIMEOUT="${LOCAL_HEALTH_TIMEOUT:-120}"
+# Who is told how the start went: "cfn" (default, the CloudFormation signal) or "lifecycle" (the launch hook of the
+# Auto Scaling group, ADR 0010). The hook path does not wait for the target: a server registers after the hook ends.
+readonly SIGNAL_MODE="${SIGNAL_MODE:-cfn}"
+# The hook path allows a slower start: there is no signal timeout shared with the target check.
+default_local_timeout=120
+[[ "$SIGNAL_MODE" != "lifecycle" ]] || default_local_timeout=300
+readonly LOCAL_HEALTH_TIMEOUT="${LOCAL_HEALTH_TIMEOUT:-$default_local_timeout}"
 readonly LOCAL_POLL_INTERVAL="${LOCAL_POLL_INTERVAL:-5}"
 readonly TARGET_POLL_INTERVAL="${TARGET_POLL_INTERVAL:-10}"
 readonly TARGET_POLL_TIMEOUT="${TARGET_POLL_TIMEOUT:-240}"
+readonly SIGNAL_RETRY_INTERVAL="${SIGNAL_RETRY_INTERVAL:-5}"
 
 REQUIRED="ENVIRONMENT ALLOWED_ORIGIN COGNITO_USER_POOL_ID COGNITO_APP_CLIENT_ID AWS_REGION HISTORY_TABLE_NAME
-HISTORY_INDEX_NAME EVENT_BUS_NAME HISTORY_QUEUE_URL AUTOSCALING_GROUP_NAME LIFECYCLE_HOOK_NAME TARGET_GROUP_ARN
-STACK_NAME SIGNAL_RESOURCE_ID INSTANCE_ID"
+HISTORY_INDEX_NAME EVENT_BUS_NAME HISTORY_QUEUE_URL AUTOSCALING_GROUP_NAME LIFECYCLE_HOOK_NAME INSTANCE_ID"
+case "$SIGNAL_MODE" in
+  cfn) REQUIRED="$REQUIRED TARGET_GROUP_ARN STACK_NAME SIGNAL_RESOURCE_ID" ;;
+  lifecycle) REQUIRED="$REQUIRED LAUNCH_HOOK_NAME" ;;
+  *)
+    echo "bootstrap: SIGNAL_MODE must be cfn or lifecycle"
+    exit 1
+    ;;
+esac
 
 SIGNALLED=0
 
 log() { printf '%s bootstrap: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 
+# Three attempts with short timeouts: at night there is no outbound path, and the hook then ends by its default
+# result (CONTINUE), so a failed call does not fail the script.
+complete_launch_hook() {
+  local attempt
+  for attempt in 1 2 3; do
+    AWS_MAX_ATTEMPTS=1 aws autoscaling complete-lifecycle-action --lifecycle-hook-name "${LAUNCH_HOOK_NAME:-}" \
+      --auto-scaling-group-name "${AUTOSCALING_GROUP_NAME:-}" --lifecycle-action-result "$1" \
+      --instance-id "${INSTANCE_ID:-}" --region "${AWS_REGION:-}" \
+      --cli-connect-timeout 5 --cli-read-timeout 10 && return 0
+    log "launch hook call failed (attempt $attempt of 3)"
+    [[ "$attempt" -eq 3 ]] || sleep "$SIGNAL_RETRY_INTERVAL"
+  done
+  log "the launch hook was not completed; ignored"
+}
+
+# send_signal true|false
 send_signal() {
   SIGNALLED=1
+  if [[ "$SIGNAL_MODE" == "lifecycle" ]]; then
+    if [[ "$1" == "true" ]]; then
+      complete_launch_hook CONTINUE
+    else
+      complete_launch_hook ABANDON
+    fi
+    return 0
+  fi
   cfn-signal --success "$1" --stack "$STACK_NAME" --resource "$SIGNAL_RESOURCE_ID" \
     --region "$AWS_REGION" --id "$INSTANCE_ID" || log "signal call failed; ignored"
 }
@@ -52,7 +90,11 @@ die() {
 # 0. Configuration check, failure signal on any later error, service user and directories;
 # from the redirection below everything is appended to the system log (shipped by the agent).
 for name in $REQUIRED; do
-  [[ -n "${!name:-}" ]] || { echo "bootstrap: the variable $name is required"; exit 1; }
+  [[ -n "${!name:-}" ]] || {
+    echo "bootstrap: the variable $name is required"
+    [[ "$SIGNAL_MODE" != "lifecycle" ]] || send_signal false
+    exit 1
+  }
 done
 trap on_exit EXIT
 case "$ENVIRONMENT" in dev | prod) ;; *) die "ENVIRONMENT must be dev or prod" ;; esac
@@ -67,8 +109,11 @@ exec >> "$LOG_DIR/system.log" 2>&1
 
 log "starting for environment $ENVIRONMENT, bundle commit $(cat "$INSTALL_DIR/COMMIT" 2> /dev/null || echo unknown)"
 
-# 1. Packages from the Amazon Linux repositories (through the S3 gateway endpoint): agent and signal tool.
-dnf install -y -q --setopt=install_weak_deps=False amazon-cloudwatch-agent aws-cfn-bootstrap
+# 1. Packages from the Amazon Linux repositories (through the S3 gateway endpoint): agent and, for CloudFormation,
+# the signal tool.
+packages=(amazon-cloudwatch-agent)
+[[ "$SIGNAL_MODE" != "cfn" ]] || packages+=(aws-cfn-bootstrap)
+dnf install -y -q --setopt=install_weak_deps=False "${packages[@]}"
 
 # 2. CloudWatch agent: ships only the three log files (and, in prod, receives traces on 127.0.0.1).
 install -m 0644 "$INSTALL_DIR/instance/cloudwatch-agent/agent-$ENVIRONMENT.json" "$AGENT_CONFIG"
@@ -152,6 +197,11 @@ target_healthy() {
 }
 
 local_health_ok || die "the local health check did not answer 200"
+if [[ "$SIGNAL_MODE" == "lifecycle" ]]; then
+  log "local health check answered 200; completing the launch hook"
+  send_signal true
+  exit 0
+fi
 log "local health check answered 200; waiting for the target to be healthy"
 if target_healthy; then
   log "target is healthy; sending the success signal"
