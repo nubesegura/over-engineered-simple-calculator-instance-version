@@ -35,9 +35,13 @@ updates:
   - package-ecosystem: terraform
     directories:
       - /aws/terraform/components/data
+      - /aws/terraform/components/edge
       - /aws/terraform/components/network
+      - /aws/terraform/components/nat-scheduler
       - /aws/terraform/environments/dev/data
+      - /aws/terraform/environments/dev/edge
       - /aws/terraform/environments/dev/network
+      - /aws/terraform/environments/dev/nat-scheduler
     patterns:
       - '*'
     multi-ecosystem-group: weekly
