@@ -40,4 +40,11 @@ locals {
   # Prod-only protection, off in dev; dev has no web ACL.
   alb_deletion_protection            = false
   alb_allow_internet_without_web_acl = true
+
+  # --- Servers ---
+  # Burst baseline of t4g.micro is 10 percent CPU; standard credit mode.
+  instance_type      = "t4g.micro"
+  asg_min_size       = 1
+  asg_max_size       = 2
+  cpu_target_percent = 10
 }

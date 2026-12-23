@@ -424,6 +424,10 @@ job_terraform() {
   local component name work
   for component in "$TF_DIR"/components/*/; do
     name="$(basename "$component")"
+    if ! compgen -G "${component}*.tf" > /dev/null; then
+      log "[terraform] $name: no .tf files, skipped"
+      continue
+    fi
     work="$RUN_DIR/terraform/$name"
     mkdir -p "$work"
     # A clean copy, with the provider lock of the dev unit: the working tree stays untouched.
