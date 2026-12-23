@@ -130,6 +130,114 @@ In both environments the deploy removes every ingress and egress rule of the VPC
 
 Each alarm notifies the alerts topic on `ALARM` and `OK`: 16 per environment.
 
+## Delta 2026-12-23: Terraform + Terragrunt units for dev (planned)
+
+Nothing in this section is built yet. It adds a second deploy path for `dev`, selected with `IAC_TOOL=terraform`; the tables
+above stay the source of every value and `prod` stays on CloudFormation. The rollout is decided in
+[ADR 0010](adr/0010-instance-refresh-rollout-for-terraform.md) (accepted). Both paths use the same names, so they never exist
+together in `dev`.
+
+Six Terragrunt units call components of this repository (`aws/terraform/components/<unit>`), and the components call blocks of
+`nubesegura/nubesegura-terraform-modules` pinned with `?ref=vX.Y.Z` and a recorded commit. Units exchange values only through
+`dependency`. State: account state bucket (name from SSM `/addons/org/tfstate/bucket-name`), key prefix
+`over-engineered-simple-calculator-instance-version/dev/<unit>/`, native lock file. Baseline items are read, never created: state,
+artifacts and load balancer log buckets, permissions boundary, deploy role, certificate parameter.
+
+Apply order: network, data, nat-scheduler, NAT on, edge, compute, server replacement, alarms. Destroy: NAT off, then the reverse.
+
+### Units and resources (dev)
+
+Names below omit the prefix `<acronym>-useast2-oecalc-instance-` and the suffix `-dev` when they follow the pattern.
+
+| Unit | Resources and names | Block (first tag that fits) |
+|---|---|---|
+| network | VPC `10.51.0.0/24`, 2 public and 2 private `/26` subnets, internet gateway, 2 route tables, public route, NAT Elastic IP `eip-...-nat`, S3 gateway endpoint, default security group without rules | `vpc` (v0.4.0) |
+| network | Security groups `sgp-...-alb` and `sgp-...-app`, one resource per rule | `security-group` x2 (v0.4.0) |
+| network | S3 endpoint policy (`aws_vpc_endpoint_policy`); DynamoDB gateway endpoint `vpce-...-dynamodb` with its policy | single resources |
+| data | Key and alias `alias/kms-useast2-oecalc-instance-dev` | `kms-key` (v0.4.0) |
+| data | Table `tb-...-history`, index `by-occurred-at`, no throttle alarms of its own | `dynamodb-table` (release 1) |
+| data | Bus `evb-useast2-oecalc-instance-dev`, bus policy, archive `evba-...` 14 days | `event-bus` (release 1) |
+| data | Rules `evr-...-calc-performed`, `evr-...-internal-errors` | `eventbridge-rule` x2 (v0.4.0) |
+| data | Queues `sqs-...-history`, `sqs-...-history-dlq`, `sqs-...-events-dlq` | `sqs-queue` x3 (v0.4.0); redrive allow policies are single resources |
+| data | Topic `sns-...-alerts`, policy, e-mail subscription | `sns-topic` (v0.4.0) |
+| nat-scheduler | Function `fnc-...-natswitch`, role `iamr-...-natswitch`, log group; dead-letter queue `sqs-...-natswitch-dlq` | `lambda-function`, `sqs-queue` (v0.4.0); async retry limits are a single resource |
+| nat-scheduler | Schedules `evs-...-nat-on` 08:00 and `evs-...-nat-off` 22:00, role `iamr-...-nat-schedules` | `nat-scheduler` (v0.4.0) |
+| nat-scheduler | Schedule `evs-...-nat-check` 08:15, enabled and disabled together with the other two | single resource |
+| edge | `alb-useast2-oecalc-instance-dev`, listener 443, target group `tg-useast2-oecalc-instance-dev` (HTTPS 8443) | `alb` (v0.4.0) |
+| edge | SSM `/oecalc/dev/api-backends/instance/{dns-name,hosted-zone-id}` | single resources |
+| compute | Role `iamr-...-ec2`, profile `iamip-...-ec2`; log groups `lg-...-{api,worker,system,session}`; 3 metric filters; session document `ssmd-...-session` | single resources |
+| compute | Launch template `lt-useast2-oecalc-instance-dev`, group `asg-useast2-oecalc-instance-dev`, hooks `asgh-...-launch` and `asgh-...-drain`, 2 scaling policies | `ec2-autoscaling` (release 2) |
+| compute | Rules `evr-...-launch-failed`, `evr-...-deploy-failed` | `eventbridge-rule` x2 (v0.4.0) |
+| alarms | The 16 dev alarms `alrm-...-<x>` | `cloudwatch-alarm` (release 1) |
+| alarms | Mute rule `almr-...-night` | single resource (provider 6.41.0 or later) |
+
+The NAT gateway and the private default route are created and removed by the switch function, outside the state, as today.
+The five mandatory tags come from the provider `default_tags`; the group and the launch template pass them explicitly to the
+servers, volumes and network interfaces, which do not inherit them.
+
+### Rollout
+
+1. The launch hook holds a new server for up to 600 s. The bootstrap answers `CONTINUE` when the local health check returns 200
+   and `ABANDON` on an error. The server registers in the target group only after the hook ends.
+2. If no answer arrives (at night there is no outbound path), the default result is `CONTINUE` and the load balancer health check
+   decides, so healthy servers are not replaced in a loop.
+3. Terraform creates the launch template version but does not move the group to it. The pipeline starts the instance refresh with
+   that version as desired configuration, 100 % minimum healthy and automatic rollback, and waits for the result.
+4. The saved configuration of the group changes only when the refresh succeeds. On a failure, or after 15 minutes, the pipeline
+   returns to the previous version, waits for it and ends red. The old server keeps answering while it is healthy; servers that the
+   group adds or replaces during the refresh already use the new version.
+5. The pipeline does not start a replacement while the group is at its maximum size. Way out: wait for the scale-in and run the
+   deployment again. If the load does not go down, a commit raises the dev maximum by one (it is applied before the replacement).
+6. If the job stops halfway, nothing enforces the 15 minutes: the refresh ends alone, or retries for up to one hour and rolls
+   back. The next Deploy DEV or Destroy DEV finds the active refresh before it changes `compute` and stops. Runbook:
+   `aws autoscaling describe-instance-refreshes --auto-scaling-group-name asg-useast2-oecalc-instance-dev`; if it is still active,
+   `aws autoscaling rollback-instance-refresh` with the same group; wait for `RollbackSuccessful` and run the workflow again. Two runs
+   never overlap: both workflows share the concurrency group `iac-dev`.
+
+The switch function is packaged as in the container version: the pipeline zips the `sam build` output with fixed times and order,
+and uploads it before the apply to `over-engineered-simple-calculator-instance-version/sam/dev/nat-scheduler/<sha256>.zip` in the artifacts
+bucket, outside the prefix that the servers read.
+
+### Accepted differences with CloudFormation
+
+Tool and structure:
+
+1. Root and nested stacks, outputs and stack policies become units, `dependency` values and the check of the saved plan (no
+   delete, replace or forget). The security groups live in `network` and the e-mail subscription in `data`.
+2. No custom resource: the pipeline calls the switch function. Its stack guards find no stack and do not act; deployments stay
+   refused from 21:50 to 22:10.
+3. The switch package is a zip named by its SHA-256 instead of a SAM package; same `sam build` output.
+
+Rollout:
+
+4. Launch hook and instance refresh started by the pipeline, instead of a rolling update with signals. The server role loses
+   `cloudformation:SignalResource` and `elasticloadbalancing:DescribeTargetHealth`.
+5. Health check grace of 60 s instead of 300 s: it starts after the hook and must end before the 120 s warm-up.
+6. Scaling and health replacements stay active during a replacement (CloudFormation suspends them), and servers launched then use the
+   new version. If it is bad, that capacity is missing until the return; if the only old server fails meanwhile, the API is down.
+7. A bad version turns the job red at 15 minutes plus the return, not at the first failure signal.
+8. No replacement starts with the group at its maximum size; CloudFormation deploys in that state.
+9. If the job stops halfway, a bad version can keep retrying for up to one hour before the automatic return.
+10. `deploy-failed` listens to the refresh events of the group (`Failed`, `Rollback Started`, `Rollback Failed`), not to stack events.
+
+Resources and permissions:
+
+11. The switch dead-letter queue uses the data key instead of the SQS managed key.
+12. The scheduler role is `iamr-...-nat-schedules` (was `natsched`), shared by the three schedules and trusted only from the default
+    schedule group. The three schedules drop an event after 1 hour (was 24 hours) and have other descriptions.
+13. The switch role has the shared NAT statements: deletion is limited by three tags (`Name`, `repo-name`, `env-type`) and no longer by
+    `project-name`; it does not describe subnets or addresses. Its inline policy has another name.
+14. The key and topic policies accept alarms of the whole account, not only those named `alrm-...-instance-*`.
+15. The key policy follows the shared block: administration uses `kms:Create*` and adds `kms:RotateKeyOnDemand`; grants are limited to the
+    services of the workload. Without TLS the queues deny every action, not a list of six. Statement ids change.
+16. The default security group is emptied by a resource, not by a pipeline step, and loses its `Name` tag.
+17. The application security groups gain a `Name` tag, and the switch function and its role have other or no descriptions.
+18. Queues keep the default receive wait of 0 s; the worker already asks for long polling in each call.
+19. `at-max` uses the minimum of each 5-minute period, so it means 15 continuous minutes at the maximum. Normal replacements do
+    not fire it. The other 15 alarms are equal.
+
+Decisions for prod (backup, flow log, protections) are not part of this delta.
+
 ## Other repositories
 
 Read by this repository (never created here):

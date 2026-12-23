@@ -35,7 +35,8 @@ No team golden AMI pipeline exists (exception DEV-03).
   group ARN), so a termination does not wait the full 90 s. The instance metadata shows the target state `Terminated` while
   the target still drains, before the hook action is active (`Terminating:Wait`), so the worker retries every 5 s for up to
   90 s. A stop of the service without a termination neither retries nor waits. The first dev rolling update (2026-12-22) called
-  once, was refused and waited the full 90 s; the retry has not been exercised in dev.
+  once, was refused and waited the full 90 s; the retry was exercised in dev on 2026-12-22 (hook completed at 34 s).
+- For the Terraform path in `dev`, [ADR 0010](0010-instance-refresh-rollout-for-terraform.md) replaces the rollout part.
 - A missing or failed signal rolls the stack back to the previous launch template version; an EventBridge rule filtered on the
   app stack mails the rollback.
 

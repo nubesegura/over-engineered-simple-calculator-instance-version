@@ -4,7 +4,7 @@
 # deploy and destroy workflows, custom-rules-scan.yml and the generated security-scan.yml are not here.
 #
 # Usage: bash scripts/ci_local.sh [job ...]
-#   jobs (same names as the workflow jobs): governance actionlint docs python cloudformation scripts
+#   jobs (same names as the workflow jobs): governance actionlint docs python cloudformation terraform scripts
 #   no argument runs every job; every job runs even when an earlier one fails, a table closes the run and the exit
 #   code is not zero when any job failed. Run it from anywhere: it changes to the repository root.
 # Environment variables (all optional):
@@ -14,19 +14,21 @@
 # Tool versions: scripts/ci/versions.env (not Python packages) and the requirements files and locks. Every tool
 # environment is created here from those files (the locks with --require-hashes), never assumed to exist.
 # Needs: Python at the pinned version, git, curl, jq, network for the pinned downloads; shellcheck is optional
-# (actionlint and the shell script check use it when it is on PATH).
+# (actionlint and the shell script check use it when it is on PATH). The terraform job needs terraform and terragrunt
+# on PATH (CI installs the pinned versions).
 # No AWS credentials are used: they are removed from the environment of the jobs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL_JOBS=(governance actionlint docs python cloudformation scripts)
+ALL_JOBS=(governance actionlint docs python cloudformation terraform scripts)
 ENV_DIR="${CI_ENV_DIR:-$ROOT/.venv/ci}"
 RUN_DIR=""
 CFN_DIR=aws/cloudformation
 TEMPLATES="$CFN_DIR/templates"
 PARAMETERS="$CFN_DIR/parameters"
+TF_DIR=aws/terraform
 
 log() { printf '\n==> %s\n' "$*"; }
 skip() { printf 'SKIPPED: %s\n' "$*"; }
@@ -46,6 +48,8 @@ load_versions() {
   : "${PYTHON_VERSION:?missing in scripts/ci/versions.env}"
   : "${ACTIONLINT_VERSION:?missing in scripts/ci/versions.env}"
   : "${ACTIONLINT_SHA256:?missing in scripts/ci/versions.env}"
+  : "${TERRAFORM_VERSION:?missing in scripts/ci/versions.env}"
+  : "${TERRAGRUNT_VERSION:?missing in scripts/ci/versions.env}"
   : "${REPOSITORY_NAME:?missing in scripts/ci/versions.env}"
 }
 
@@ -392,6 +396,44 @@ job_cloudformation() {
 
   log "[cloudformation] Parameter files tag repo-name with the repository name"
   check_repo_name_tag
+}
+
+job_terraform() {
+  command -v terraform > /dev/null 2>&1 || fail "terraform not found (CI pins $TERRAFORM_VERSION)"
+  command -v terragrunt > /dev/null 2>&1 || fail "terragrunt not found (CI pins $TERRAGRUNT_VERSION)"
+  printf 'terraform: %s (CI pins %s)\n' "$(terraform version | head -n 1)" "$TERRAFORM_VERSION"
+  printf 'terragrunt: %s (CI pins %s)\n' "$(terragrunt --version | head -n 1)" "$TERRAGRUNT_VERSION"
+
+  log "[terraform] Format"
+  terraform fmt -check -recursive "$TF_DIR"
+  (cd "$TF_DIR/environments" && timeout 300 terragrunt hcl fmt --check)
+
+  log "[terraform] Block sources pinned by tag and recorded commit"
+  timeout 300 "$(find_python)" aws/scripts/block_pins.py
+
+  log "[terraform] An empty state bucket name stops the run"
+  (
+    cd "$TF_DIR/environments/dev/network"
+    if TG_STATE_BUCKET="" timeout 300 terragrunt render > "$RUN_DIR/render.log" 2>&1; then
+      fail "the configuration was accepted without a state bucket name"
+    fi
+    grep -q 'TG_STATE_BUCKET is empty' "$RUN_DIR/render.log" || fail "unexpected error without a state bucket name"
+    TG_STATE_BUCKET=placeholder-state timeout 300 terragrunt render > /dev/null
+  )
+
+  local component name work
+  for component in "$TF_DIR"/components/*/; do
+    name="$(basename "$component")"
+    work="$RUN_DIR/terraform/$name"
+    mkdir -p "$work"
+    # A clean copy, with the provider lock of the dev unit: the working tree stays untouched.
+    tar -C "$component" --exclude=.terraform --exclude=.terraform.lock.hcl -cf - . | tar -C "$work" -xf -
+    cp "$TF_DIR/environments/dev/$name/.terraform.lock.hcl" "$work/"
+    log "[terraform] $name: init (no backend), validate, mocked tests"
+    timeout 600 terraform -chdir="$work" init -backend=false -input=false -lockfile=readonly
+    timeout 300 terraform -chdir="$work" validate
+    timeout 600 terraform -chdir="$work" test
+  done
 }
 
 job_scripts() {

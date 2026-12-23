@@ -3,7 +3,8 @@
 Backend of the Over-Engineered Simple Calculator that runs the shared calculator core on virtual machine instances with
 automatic scaling.
 
-Status: `dev` was deployed from these templates and tested end to end on 2026-12-22; `prod` has never been deployed.
+Status: `dev` was deployed from these templates, tested end to end and destroyed on 2026-12-22; `prod` has never been deployed.
+A Terraform path for `dev` is being built and deploys nothing yet.
 
 ## Architecture in short
 
