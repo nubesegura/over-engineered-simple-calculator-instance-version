@@ -7,7 +7,9 @@ stays in the queue for redrive. On a stop request (SIGTERM or the target lifecyc
 `Terminated`) the loop stops polling and finishes the messages it already holds within a budget
 (the rest stay visible, never lost). It then completes the lifecycle hook. The target state turns
 `Terminated` while the load balancer still drains the target, before the action is active, so the
-call is retried for a bounded time. A stop without a termination never waits.
+call is retried for a bounded time. Before the first call the loop writes a line and waits for
+the log agent to send it, because the server can go away right after the call; the wait is
+skipped when little of the hook time is left. A stop without a termination never waits.
 """
 
 import logging
@@ -31,6 +33,10 @@ DRAIN_BUDGET_SECONDS = 45.0
 COMPLETION_BUDGET_SECONDS = 90.0
 COMPLETION_RETRY_SECONDS = 5.0
 COMPLETION_MAX_ATTEMPTS = int(COMPLETION_BUDGET_SECONDS / COMPLETION_RETRY_SECONDS)
+HOOK_SECONDS = 90.0
+# The log agent sends every 5 s; wait twice that, unless the hook is about to end.
+LOG_FLUSH_SECONDS = 10.0
+LOG_FLUSH_MIN_REMAINING_SECONDS = 15.0
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +49,10 @@ class MessageQueue(Protocol):
 
 class LifecycleCompleter(Protocol):
     def complete(self, instance_id: str) -> None: ...
+
+
+class InstanceIdUnavailableError(Exception):
+    """The metadata service did not give the instance id."""
 
 
 class Metadata(Protocol):
@@ -83,6 +93,8 @@ class WorkerLoop:
         self._failures = 0
         self._last_metadata_check: float | None = None
         self._drain_started: float | None = None
+        self._instance_id: str | None = None
+        self._hook_counted_from: float | None = None
 
     def run(self) -> None:
         """Poll until a stop is requested, then drain and complete the lifecycle action."""
@@ -125,7 +137,7 @@ class WorkerLoop:
 
     def _stop_requested(self) -> bool:
         if not self._stop.is_set() and self._target_is_terminated():
-            self._termination_announced = True
+            self._announce_termination(self._clock())
             self._stop.set()
         return self._stop.is_set()
 
@@ -145,29 +157,48 @@ class WorkerLoop:
             self._drain_started = now
         return now - self._drain_started >= self._drain_budget
 
+    def _announce_termination(self, counted_from: float) -> None:
+        self._termination_announced = True
+        self._hook_counted_from = counted_from
+        # Read now and kept: the metadata service may not answer later.
+        self._instance_id = self._metadata.instance_id()
+
     def _complete_lifecycle(self) -> None:
         if not self._termination_announced:
             state = self._metadata.target_lifecycle_state()
             if state is not None and state != TERMINATED_STATE:
                 logger.info("No termination, no lifecycle action to complete")
                 return
-        instance_id = self._metadata.instance_id()
-        if instance_id is None:
-            logger.error("Lifecycle action not completed: instance id unavailable")
-            return
+            if state == TERMINATED_STATE:
+                # A stop signal came before the poll: count from the last read without it.
+                last = self._last_metadata_check
+                self._announce_termination(self._clock() if last is None else last)
+        self._flush_drain_line()
         # A stop asked by the service manager is not delayed: one attempt only.
         attempts = COMPLETION_MAX_ATTEMPTS if self._termination_announced else 1
-        failure = self._try_to_complete(instance_id, attempts)
+        failure = self._try_to_complete(attempts)
         if failure is None:
             logger.info("Lifecycle action completed")
         elif isinstance(failure, NoActiveLifecycleActionError):
             logger.warning("No active lifecycle action to complete")
+        elif isinstance(failure, InstanceIdUnavailableError):
+            logger.error("Lifecycle action not completed: instance id unavailable")
         else:
+            code = getattr(failure, "response", {}).get("Error", {}).get("Code")
             logger.error(
-                "Lifecycle action not completed", extra={"error_type": type(failure).__name__}
+                "Lifecycle action not completed",
+                extra={"error_type": type(failure).__name__, "code": code},
             )
 
-    def _try_to_complete(self, instance_id: str, attempts: int) -> Exception | None:
+    def _flush_drain_line(self) -> None:
+        if self._hook_counted_from is None:
+            return
+        logger.info("Drain finished, completing the lifecycle action")
+        remaining = HOOK_SECONDS - (self._clock() - self._hook_counted_from)
+        if remaining >= LOG_FLUSH_MIN_REMAINING_SECONDS:
+            self._pause(LOG_FLUSH_SECONDS)
+
+    def _try_to_complete(self, attempts: int) -> Exception | None:
         """Call until it succeeds, within `attempts` and the budget; return the last failure."""
         deadline = self._clock() + COMPLETION_BUDGET_SECONDS
         failure: Exception | None = None
@@ -177,8 +208,12 @@ class WorkerLoop:
                     break
                 self._pause(COMPLETION_RETRY_SECONDS)
                 self._show_life()
+            self._instance_id = self._instance_id or self._metadata.instance_id()
+            if self._instance_id is None:
+                failure = InstanceIdUnavailableError()
+                continue
             try:
-                self._lifecycle.complete(instance_id)
+                self._lifecycle.complete(self._instance_id)
             except Exception as error:  # noqa: BLE001 - retried, then reported by the caller
                 failure = error
             else:
