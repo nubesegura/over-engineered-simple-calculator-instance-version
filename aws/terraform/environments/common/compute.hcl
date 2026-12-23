@@ -1,7 +1,9 @@
 # Instance role, log groups, launch template, Auto Scaling group and the two default-bus rules.
 locals {
-  # Mocks in a plan only when the caller asks (review-only, local previews): a deploy never plans with them.
-  mock_commands = get_env("TG_ALLOW_MOCKS", "false") == "true" ? ["init", "validate", "plan", "show"] : ["init", "validate"]
+  # Mocks in a plan only when the caller asks (review-only, destroy, local previews): a deploy never plans with them.
+  # A destroy (TG_DESTROY) also applies its saved plan with them: a failed apply can leave a dependency half written.
+  mock_apply    = get_env("TG_DESTROY", "false") == "true" ? ["apply"] : []
+  mock_commands = get_env("TG_ALLOW_MOCKS", "false") == "true" ? concat(["init", "validate", "plan", "show"], local.mock_apply) : ["init", "validate"]
   env_vars      = read_terragrunt_config(find_in_parent_folders("env.hcl"))
 
   # Deploy-time values, set by the pipeline or the shell of a local run:
@@ -38,6 +40,7 @@ dependency "network" {
     dynamodb_endpoint_id  = "vpce-11111111111111111"
   }
   mock_outputs_allowed_terraform_commands = local.mock_commands
+  mock_outputs_merge_strategy_with_state  = "shallow"
 }
 
 dependency "data" {
@@ -54,6 +57,7 @@ dependency "data" {
     alerts_topic_arn   = "arn:aws:sns:us-east-2:111122223333:sns-mock"
   }
   mock_outputs_allowed_terraform_commands = local.mock_commands
+  mock_outputs_merge_strategy_with_state  = "shallow"
 }
 
 dependency "edge" {
@@ -64,6 +68,7 @@ dependency "edge" {
     load_balancer_arn_suffix = "app/mock/0123456789abcdef"
   }
   mock_outputs_allowed_terraform_commands = local.mock_commands
+  mock_outputs_merge_strategy_with_state  = "shallow"
 }
 
 inputs = {

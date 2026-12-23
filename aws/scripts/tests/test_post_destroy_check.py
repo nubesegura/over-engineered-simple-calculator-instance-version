@@ -188,6 +188,38 @@ def test_listing_is_capped(world: World, monkeypatch: pytest.MonkeyPatch) -> Non
     assert "1 more not listed" in world.out.text
 
 
+@pytest.mark.parametrize(
+    ("kind", "found", "left"),
+    [
+        ("vpc", [], False),
+        ("vpc", [{"VpcId": "vpc-0fake1"}], True),
+        ("security-group", [], False),
+        ("instance", [{"Instances": [{"State": {"Name": "terminated"}}]}], False),
+        ("instance", [{"Instances": [{"State": {"Name": "running"}}]}], True),
+        ("vpc-endpoint", [{"State": "deleted"}], False),
+    ],
+)
+def test_an_ec2_resource_counts_only_while_it_exists(world: World, kind: str, found: list[Any], left: bool) -> None:
+    method, key, _ = post_destroy_check.EC2_LOOKUPS[kind]
+    setattr(world.ec2, method, lambda **kwargs: {key: found})
+    world.tagging.arns = [f"arn:aws:ec2:us-east-2:123456789012:{kind}/x-0fake1"]
+    assert world.run() == int(left)
+
+
+def test_a_missing_launch_template_is_gone_and_an_access_error_is_not(world: World) -> None:
+    code = ["InvalidLaunchTemplateId.NotFound"]
+
+    def describe(**kwargs: Any) -> dict[str, Any]:
+        raise client_error(code[0], operation="DescribeLaunchTemplates")
+
+    world.ec2.describe_launch_templates = describe  # type: ignore[attr-defined]
+    world.tagging.arns = ["arn:aws:ec2:us-east-2:123456789012:launch-template/lt-0fake1"]
+    assert world.run() == 0
+    code[0] = "UnauthorizedOperation"
+    with pytest.raises(Exception, match="UnauthorizedOperation"):
+        world.run()
+
+
 def test_prod_is_refused(world: World) -> None:
     with pytest.raises(ScriptError, match="only dev"):
         world.run(env="prod")

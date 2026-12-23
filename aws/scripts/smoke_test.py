@@ -45,6 +45,7 @@ from iac_common import (
     root_stack_name,
 )
 from mask import Masker
+from tf_steps import tf_output
 
 HEALTH_PATH = "/api/instance/v1/health"
 PROTECTED_PATHS = ("/api/instance/v1/add", "/api/v1/add")
@@ -213,6 +214,7 @@ def main(
     parser.add_argument("--env", required=True, choices=ENVIRONMENTS)
     parser.add_argument("--tries", type=int, default=DEFAULT_TRIES)
     parser.add_argument("--interval", type=float, default=DEFAULT_INTERVAL_SECONDS)
+    parser.add_argument("--tf-outputs", type=Path, help="Terraform path: folder with the unit outputs")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -225,7 +227,11 @@ def main(
     try:
         require_environment(args.env)
         host = validate_name(HOST_VARIABLE, variables.get(HOST_VARIABLE))
-        target = load_balancer_target(args.env, factory or make_client_factory(), masker, aws_root)
+        if args.tf_outputs:
+            target = tf_output(args.tf_outputs, "edge", "dns_name")
+            masker.mask(target, always=True)
+        else:
+            target = load_balancer_target(args.env, factory or make_client_factory(), masker, aws_root)
         run_smoke_test(
             host,
             validate_name("load balancer DNS name", target),

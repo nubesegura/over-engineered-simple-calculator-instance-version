@@ -6,6 +6,8 @@ name: Destroy DEV
 #   3. it runs only from develop (the dev branch) with the dev GitHub environment and the dev AWS account;
 #   4. there is no destroy workflow for prod.
 # The order of the teardown (app root, then foundation root, leftover check) is in aws/scripts/cfn_destroy.py.
+# With the variable IAC_TOOL = terraform the units of aws/terraform are destroyed instead, NAT off first and then in
+# reverse order (alarms, compute, edge, nat-scheduler, data, network), each with a saved destroy plan that may only delete.
 on:
   workflow_dispatch:
     inputs:
@@ -43,10 +45,13 @@ jobs:
       # First step, before checkout and before any context is read: nothing is printed except this message.
       - name: Reject an unsupported IaC selector
         run: |
-          if [ "$IAC_TOOL" != "cloudformation" ]; then
-            echo "::error::Unsupported value for the IAC_TOOL variable. Unset it to use the default."
-            exit 1
-          fi
+          case "$IAC_TOOL" in
+            cloudformation | terraform) ;;
+            *)
+              echo "::error::Unsupported value for the IAC_TOOL variable. Unset it to use the default."
+              exit 1
+              ;;
+          esac
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,6 +80,8 @@ jobs:
 
       - name: Setup tools
         uses: ./.github/actions/setup-iac
+        with:
+          terraform: ${{ env.IAC_TOOL == 'terraform' }}
 
       # Runtime pins only; test and lint tools are not installed here.
       - name: Install script dependencies
@@ -98,6 +105,7 @@ jobs:
 
       # Mode plan only lists what would be destroyed; mode destroy deletes the app root, then the foundation root.
       - name: Plan or destroy
+        if: ${{ env.IAC_TOOL == 'cloudformation' }}
         env:
           MODE: ${{ inputs.mode }}
           AWS_REGION: ${{ vars.AWS_REGION }}
@@ -106,6 +114,47 @@ jobs:
           if [ "$MODE" != "destroy" ]; then
             echo "Nothing was destroyed. To destroy, run this workflow again with mode destroy and the repository name in confirm."
           fi
+
+      # -- Terraform path ------------------------------------------------------------------------------------------
+
+      - name: Refuse while an instance refresh is active
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'destroy' }}
+        run: python aws/scripts/refresh_watch.py --group asg-useast2-oecalc-instance-dev --check
+
+      - name: Read the outputs for the NAT switch
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'destroy' }}
+        uses: ./.github/actions/tf-units
+        with:
+          units: network nat-scheduler
+          mode: outputs
+
+      - name: Turn the NAT gateway off
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'destroy' }}
+        run: python aws/scripts/tf_nat.py off --before-destroy --outputs "$RUNNER_TEMP/tf/outputs"
+
+      # A destroy plan reads the unit inputs but none of the deploy values changes what is deleted: placeholders.
+      - name: Placeholder inputs of the destroy plans
+        if: ${{ env.IAC_TOOL == 'terraform' }}
+        run: |
+          : > "$RUNNER_TEMP/no-package.zip"
+          {
+            echo "TG_NAT_SCHEDULER_ZIP=$RUNNER_TEMP/no-package.zip"
+            echo "TG_BUNDLE_KEY=over-engineered-simple-calculator-instance-version/dev/destroy-placeholder.tar.gz"
+            echo "TG_BUNDLE_SHA256=$(printf 'destroy' | sha256sum | cut -d' ' -f1)"
+          } >> "$GITHUB_ENV"
+
+      - name: Plan or destroy the units
+        if: ${{ env.IAC_TOOL == 'terraform' }}
+        uses: ./.github/actions/tf-units
+        env:
+          SUPPORT_EMAIL: ${{ secrets.SUPPORT_EMAIL }}
+          # Not read by a delete; the real value would show in the log header of this step, unmasked.
+          ALLOWED_ORIGIN: https://destroy.example.invalid
+          COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          COGNITO_APP_CLIENT_ID: ${{ vars.COGNITO_APP_CLIENT_ID }}
+        with:
+          units: alarms compute edge nat-scheduler data network
+          mode: ${{ inputs.mode == 'destroy' && 'destroy' || 'destroy-plan' }}
 
       # Read-only. Lists what the destroy left behind (by the repo-name tag). Deletes can lag in the tagging
       # index, so it is retried. Nothing is copied to the step summary.

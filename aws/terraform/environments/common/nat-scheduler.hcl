@@ -1,7 +1,9 @@
 # NAT switch function, its schedules and its dead-letter queue. The NAT gateway is not in the state.
 locals {
-  # Mocks in a plan only when the caller asks (review-only, local previews): a deploy never plans with them.
-  mock_commands = get_env("TG_ALLOW_MOCKS", "false") == "true" ? ["init", "validate", "plan", "show"] : ["init", "validate"]
+  # Mocks in a plan only when the caller asks (review-only, destroy, local previews): a deploy never plans with them.
+  # A destroy (TG_DESTROY) also applies its saved plan with them: a failed apply can leave a dependency half written.
+  mock_apply    = get_env("TG_DESTROY", "false") == "true" ? ["apply"] : []
+  mock_commands = get_env("TG_ALLOW_MOCKS", "false") == "true" ? concat(["init", "validate", "plan", "show"], local.mock_apply) : ["init", "validate"]
   env_vars      = read_terragrunt_config(find_in_parent_folders("env.hcl"))
 
   # Function package, built and uploaded before the plan (zip of the `sam build` output of the switch function):
@@ -31,6 +33,7 @@ dependency "network" {
     nat_eip_allocation_id  = "eipalloc-00000000000000000"
   }
   mock_outputs_allowed_terraform_commands = local.mock_commands
+  mock_outputs_merge_strategy_with_state  = "shallow"
 }
 
 dependency "data" {
@@ -40,6 +43,7 @@ dependency "data" {
     alerts_topic_arn = "arn:aws:sns:us-east-2:111122223333:mock-topic"
   }
   mock_outputs_allowed_terraform_commands = local.mock_commands
+  mock_outputs_merge_strategy_with_state  = "shallow"
 }
 
 inputs = {

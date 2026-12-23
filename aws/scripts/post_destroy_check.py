@@ -46,7 +46,24 @@ DESTROYABLE_ENV = "dev"
 LIVE_NAT_STATES = ["pending", "available", "deleting"]
 DIRECT_KINDS = ("natgateway", "elastic-ip")  # looked up directly, so the tagging pass skips them
 MAX_LISTED = 60
-ABSENT_CODES = frozenset({"NotFoundException", "ResourceNotFoundException"})
+ABSENT_CODES = frozenset({"NotFoundException", "ResourceNotFoundException", "InvalidLaunchTemplateId.NotFound"})
+# EC2 resource type of an ARN -> (describe call, key of its answer, id filter). The tagging index keeps tombstones of
+# deleted resources. An id filter answers an empty list for a resource that is gone; a type not listed here counts.
+EC2_LOOKUPS = {
+    "instance": ("describe_instances", "Reservations", "instance-id"),
+    "volume": ("describe_volumes", "Volumes", "volume-id"),
+    "network-interface": ("describe_network_interfaces", "NetworkInterfaces", "network-interface-id"),
+    "vpc": ("describe_vpcs", "Vpcs", "vpc-id"),
+    "subnet": ("describe_subnets", "Subnets", "subnet-id"),
+    "security-group": ("describe_security_groups", "SecurityGroups", "group-id"),
+    "security-group-rule": ("describe_security_group_rules", "SecurityGroupRules", "security-group-rule-id"),
+    "route-table": ("describe_route_tables", "RouteTables", "route-table-id"),
+    "internet-gateway": ("describe_internet_gateways", "InternetGateways", "internet-gateway-id"),
+    "vpc-endpoint": ("describe_vpc_endpoints", "VpcEndpoints", "vpc-endpoint-id"),
+    "network-acl": ("describe_network_acls", "NetworkAcls", "network-acl-id"),
+    "vpc-flow-log": ("describe_flow_logs", "FlowLogs", "flow-log-id"),
+    "launch-template": ("describe_launch_templates", "LaunchTemplates", ""),
+}
 
 
 @dataclass
@@ -64,6 +81,24 @@ def _short(arn: str) -> str:
     return f"{parts[2]}:{parts[5]}" if len(parts) > 5 else arn
 
 
+def _ec2_exists(ec2: Any, resource: str) -> bool:
+    """False only when EC2 says the resource is gone; any other error propagates."""
+    kind, _, identifier = resource.partition("/")
+    if kind not in EC2_LOOKUPS:
+        return True
+    method, key, name = EC2_LOOKUPS[kind]
+    query: dict[str, Any] = {"LaunchTemplateIds": [identifier]}
+    if name:
+        parameter = "Filter" if kind == "vpc-flow-log" else "Filters"
+        query = {parameter: [{"Name": name, "Values": [identifier]}]}
+    items = getattr(ec2, method)(**query)[key]
+    if kind == "instance":
+        items = [i for r in items for i in r["Instances"] if i["State"]["Name"] != "terminated"]
+    if kind == "vpc-endpoint":
+        items = [i for i in items if str(i.get("State", "")).lower() != "deleted"]
+    return bool(items)
+
+
 def _classify(arn: str, factory: ClientFactory, region: str) -> str:
     """`left`, `expected` (pending deletion) or `stale` (already gone) for one tagged resource."""
     service, resource = arn.split(":")[2], arn.split(":", 5)[5]
@@ -74,6 +109,8 @@ def _classify(arn: str, factory: ClientFactory, region: str) -> str:
         if service == "secretsmanager":
             deleted = factory("secretsmanager", region).describe_secret(SecretId=arn).get("DeletedDate")
             return "expected" if deleted else "left"
+        if service == "ec2" and not _ec2_exists(factory("ec2", region), resource):
+            return "stale"
     except ClientError as exc:
         if error_code(exc) in ABSENT_CODES:
             return "stale"

@@ -3,12 +3,13 @@
 
     python aws/scripts/front_checks.py --env dev|prod [--deploy] [--require-secrets] [--profile P]
 
-Always: (1) `IAC_TOOL` is unset or `cloudformation`; (2) the verified account equals `AWS_ACCOUNT_ID` when that
-variable is set; (3) the baseline permissions boundary policy exists; (4) the API certificate named by SSM exists and
-is ISSUED; (5) the Cognito values are present in the environment (`COGNITO_USER_POOL_ID`, `COGNITO_APP_CLIENT_ID`:
-presence only, never printed); (6) the names of `mustNotExist` are free, checked only while the root stack that
-creates them does not exist; (7) dev: no start between 21:50 and 22:10 America/Panama (the NAT gateway goes off at
-22:00); (8) prod: the nested stack policy rehearsal is recorded (`PROD_NESTED_POLICY_REHEARSAL`).
+Always: (1) `IAC_TOOL` is unset, `cloudformation` or `terraform` (dev; then, instead of (6), the CloudFormation roots
+must not exist); (2) the verified account equals `AWS_ACCOUNT_ID` when that variable is set; (3) the baseline
+permissions boundary policy exists; (4) the API certificate named by SSM exists and is ISSUED; (5) the Cognito values
+are present in the environment (`COGNITO_USER_POOL_ID`, `COGNITO_APP_CLIENT_ID`: presence only, never printed); (6)
+the names of `mustNotExist` are free, checked only while the root stack that creates them does not exist; (7) dev: no
+start between 21:50 and 22:10 America/Panama (the NAT gateway goes off at 22:00); (8) prod: the nested stack policy
+rehearsal is recorded (`PROD_NESTED_POLICY_REHEARSAL`).
 `--deploy` (absent in destroy mode, which skips checks (4) and (5)): the SAM artifacts bucket and the shared load
 balancer log bucket named by SSM resolve, belong to the verified account and live in
 us-east-2, and `ALLOWED_ORIGIN` and `API_HOST_NAME` are present. `--require-secrets`: `ROLE_ARN` and
@@ -104,10 +105,28 @@ def boundary_name(env: str, aws_root: Path = AWS_ROOT) -> str:
     return name
 
 
-def check_iac_tool(environ: Mapping[str, str]) -> None:
-    """IAC_TOOL unset (the default) or `cloudformation`; the value is never shown."""
-    if environ.get("IAC_TOOL", "").strip() not in ("", "cloudformation"):
-        raise FrontCheckError("IAC_TOOL must be cloudformation: this repository deploys with CloudFormation only")
+def uses_terraform(environ: Mapping[str, str]) -> bool:
+    return environ.get("IAC_TOOL", "").strip() == "terraform"
+
+
+def check_iac_tool(environ: Mapping[str, str], env: str) -> None:
+    """IAC_TOOL unset (the default), `cloudformation`, or `terraform` in dev; the value is never shown."""
+    if environ.get("IAC_TOOL", "").strip() in ("", "cloudformation"):
+        return
+    if not (uses_terraform(environ) and env == "dev"):
+        raise FrontCheckError("IAC_TOOL must be cloudformation, or terraform in dev only")
+
+
+def check_no_stacks(env: str, factory: ClientFactory, aws_root: Path) -> None:
+    """Terraform: the two roots of the CloudFormation version must not exist (they use the same names)."""
+    entry = _entry(env, aws_root)
+    cfn = factory("cloudformation", str(entry["region"]))
+    names = [root_stack_name(entry, kind) for kind in ("foundation", "app")]
+    found = [name for name in names if _stack_exists(cfn, name)]
+    if found:
+        raise FrontCheckError(
+            f"CloudFormation stacks of {env} exist: {', '.join(found)}. Destroy them with IAC_TOOL unset first"
+        )
 
 
 def check_secrets_present(environ: Mapping[str, str]) -> None:
@@ -333,7 +352,7 @@ def run_checks(
         (environ.get(name, "") for name in ("ROLE_ARN", "AWS_ACCOUNT_ID", *COGNITO_VARIABLES, *DEPLOY_VARIABLES)),
         always=True,
     )
-    attempt("IAC_TOOL", lambda: check_iac_tool(environ))
+    attempt("IAC_TOOL", lambda: check_iac_tool(environ, env))
     if require_secrets:
         attempt("secrets present", lambda: check_secrets_present(environ))
     if deploy:
@@ -352,7 +371,11 @@ def run_checks(
     attempt("permissions boundary", lambda: check_boundary(factory, account, boundary))
     if deploy:
         attempt("certificate", lambda: check_certificate(env, factory, masker, aws_root))
-    attempt("reserved names", lambda: check_names_free(env, factory, aws_root))
+    if uses_terraform(environ):
+        # The names belong to the Terraform state after the first apply; only the other tool is excluded.
+        attempt("no CloudFormation stacks", lambda: check_no_stacks(env, factory, aws_root))
+    else:
+        attempt("reserved names", lambda: check_names_free(env, factory, aws_root))
     if deploy:
         registry = read_registry(aws_root)
         buckets = {"artifacts bucket": "artifactsBucketParameter", "ALB log bucket": "albAccessLogsBucketParameter"}

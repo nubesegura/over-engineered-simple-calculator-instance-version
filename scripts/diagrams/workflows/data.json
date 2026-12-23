@@ -448,7 +448,7 @@
    "tasks": [
     {
      "t": "Reject other IAC_TOOL values",
-     "do": "The variable IAC_TOOL must be unset or cloudformation; nothing else is printed.",
+     "do": "The variable IAC_TOOL must be unset or cloudformation, or terraform in dev; nothing else is printed.",
      "steps": [
       "Reject an unsupported IaC selector"
      ]
@@ -494,6 +494,14 @@
      "steps": [
       "Build the roots"
      ]
+    },
+    {
+     "t": "Package the NAT switch",
+     "do": "Zip of the built switch function with fixed times and sorted names.",
+     "steps": [
+      "Package the NAT switch function"
+     ],
+     "if": "IAC_TOOL is terraform (dev)"
     }
    ]
   },
@@ -613,7 +621,7 @@
    "tasks": [
     {
      "t": "Reject other IAC_TOOL values",
-     "do": "The variable IAC_TOOL must be unset or cloudformation.",
+     "do": "The variable IAC_TOOL must be unset, cloudformation or terraform.",
      "steps": [
       "Reject an unsupported IaC selector"
      ]
@@ -946,6 +954,107 @@
      "steps": [
       "Check the Dependabot configuration"
      ]
+    }
+   ]
+  },
+  "d_tf": {
+   "file": "deploy.yml",
+   "job": "deploy",
+   "name": "Terraform units (dev)",
+   "meta": "ubuntu-latest, 60 min, environment: dev|prod, OIDC token, concurrency iac-<env> (shared with destroy-dev.yml, never canceled)",
+   "summary": "Third part when IAC_TOOL is terraform: bundle, units with checked saved plans, NAT on, server replacement, smoke test. Replaces the CloudFormation steps.",
+   "tasks": [
+    {
+     "t": "Publish the bundle",
+     "do": "tf_steps.py bundle: build, upload and check the object; the key must belong to dev. Review-only only builds it.",
+     "steps": [
+      "Publish the application bundle"
+     ],
+     "if": "IAC_TOOL is terraform (dev)"
+    },
+    {
+     "t": "Plan every unit",
+     "do": "Review-only: saved plan and check of the six units, mock outputs for missing ones; nothing applied.",
+     "steps": [
+      "Plan every unit (review only)"
+     ],
+     "if": "IAC_TOOL is terraform (dev), mode review-only"
+    },
+    {
+     "t": "Apply the first units",
+     "do": "On a first creation the NAT schedules are held off. network, data, nat-scheduler: saved plan, no delete, replace or forget, apply of that plan.",
+     "steps": [
+      "Hold the NAT schedules for a first creation",
+      "Apply network, data and nat-scheduler"
+     ],
+     "if": "IAC_TOOL is terraform (dev)"
+    },
+    {
+     "t": "NAT on, then edge",
+     "do": "Invokes the NAT switch (not 21:50-22:10) and applies edge.",
+     "steps": [
+      "Turn the NAT gateway on",
+      "Apply edge"
+     ],
+     "if": "IAC_TOOL is terraform (dev)"
+    },
+    {
+     "t": "Apply compute",
+     "do": "Stops if an instance refresh is active, applies compute and, on a first creation, turns the NAT schedules on.",
+     "steps": [
+      "Refuse while an instance refresh is active",
+      "Apply compute",
+      "Turn the NAT schedules on",
+      "Record that the NAT schedules are on"
+     ],
+     "if": "IAC_TOOL is terraform (dev)"
+    },
+    {
+     "t": "Replace the servers",
+     "do": "New credentials, then refresh_watch.py starts the instance refresh and follows it (15 minutes, then rollback).",
+     "steps": [
+      "Renew the AWS credentials",
+      "Replace the servers"
+     ],
+     "if": "IAC_TOOL is terraform (dev)"
+    },
+    {
+     "t": "Alarms and smoke test",
+     "do": "Applies alarms and runs the smoke test against the load balancer of the edge unit. A failed first creation turns the NAT off.",
+     "steps": [
+      "Apply alarms",
+      "Smoke test (Terraform)",
+      "Turn the NAT off after a failed first creation"
+     ],
+     "if": "IAC_TOOL is terraform (dev)"
+    }
+   ]
+  },
+  "x_tf": {
+   "file": "destroy-dev.yml",
+   "job": "destroy",
+   "name": "Terraform destroy (dev)",
+   "meta": "ubuntu-latest, 120 min, environment: dev, OIDC token, concurrency iac-dev (shared with deploy.yml, never canceled)",
+   "summary": "Second part when IAC_TOOL is terraform: NAT off, then the units destroyed in reverse order; the leftover check is the same.",
+   "tasks": [
+    {
+     "t": "NAT off (Terraform)",
+     "do": "Stops if a refresh is active, reads the unit outputs, turns the NAT off and waits.",
+     "steps": [
+      "Refuse while an instance refresh is active",
+      "Read the outputs for the NAT switch",
+      "Turn the NAT gateway off"
+     ],
+     "if": "IAC_TOOL is terraform (dev), mode destroy"
+    },
+    {
+     "t": "Destroy the units",
+     "do": "Saved destroy plans in reverse order (alarms, compute, edge, nat-scheduler, data, network) that may only delete; mode plan applies nothing.",
+     "steps": [
+      "Placeholder inputs of the destroy plans",
+      "Plan or destroy the units"
+     ],
+     "if": "IAC_TOOL is terraform (dev)"
     }
    ]
   }
@@ -3139,6 +3248,101 @@
    ]
   },
   {
+   "id": "man-dev-tf",
+   "group": "Manual deploys",
+   "title": "Deploy DEV with Terraform",
+   "desc": "Manual run from develop with IAC_TOOL = terraform, mode deploy.",
+   "result": "The six units are applied from checked plans, the servers are replaced and the smoke test passes.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Deploy DEV",
+    "ref": "develop",
+    "entry": "deploy-dev.yml",
+    "inputs": [
+     "mode = deploy"
+    ]
+   },
+   "stages": [
+    {
+     "id": "gov",
+     "stage": "gov",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "lint",
+     "stage": "lint",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "docs",
+     "stage": "docs",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "py",
+     "stage": "py",
+     "lane": 3,
+     "via": "ci.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "cfn",
+     "lane": 4,
+     "via": "ci.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "scr",
+     "lane": 5,
+     "via": "ci.yml"
+    },
+    {
+     "id": "tf",
+     "stage": "tf",
+     "lane": 6
+    },
+    {
+     "id": "prep",
+     "stage": "d_prep",
+     "lane": 0,
+     "after": [
+      "gov",
+      "lint",
+      "docs",
+      "py",
+      "cfn",
+      "scr",
+      "tf"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "front",
+     "stage": "d_front",
+     "lane": 0,
+     "after": [
+      "prep"
+     ],
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "apply",
+     "stage": "d_tf",
+     "lane": 0,
+     "after": [
+      "front"
+     ],
+     "via": "deploy-dev.yml",
+     "skip": [
+      1
+     ]
+    }
+   ]
+  },
+  {
    "id": "man-review",
    "group": "Manual deploys",
    "title": "Deploy DEV, mode review-only",
@@ -4556,6 +4760,38 @@
      ],
      "skip": [
       0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "x-destroy-tf",
+   "group": "Destroy DEV",
+   "title": "Destroy DEV with Terraform",
+   "desc": "Manual run from develop with IAC_TOOL = terraform, mode destroy and the typed confirmation.",
+   "result": "NAT off, units destroyed in reverse order; the leftover check runs after it.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run workflow: Destroy DEV",
+    "ref": "develop",
+    "entry": "destroy-dev.yml",
+    "inputs": [
+     "mode = destroy",
+     "confirm = repository name"
+    ]
+   },
+   "stages": [
+    {
+     "id": "xguard",
+     "stage": "x_guard",
+     "lane": 0
+    },
+    {
+     "id": "xrun",
+     "stage": "x_tf",
+     "lane": 0,
+     "after": [
+      "xguard"
      ]
     }
    ]

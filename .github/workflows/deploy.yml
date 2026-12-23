@@ -2,6 +2,9 @@ name: Deploy (reusable)
 
 # Deploys one whole environment through the scripts in aws/scripts: offline SAM build of both roots, front checks,
 # then cfn_deploy.py (instance bundle, foundation change set, app change set, NAT steps) and the smoke test.
+# With the variable IAC_TOOL = terraform (dev only) the Terragrunt units of aws/terraform replace the cfn_deploy.py step:
+# network, data, nat-scheduler, NAT on, edge, compute, instance refresh, alarms, smoke test. Each unit applies exactly
+# the saved plan that passed the check (.github/actions/tf-units). The two tools never run in the same environment.
 # Called by deploy-dev.yml and deploy-prod.yml; the GitHub environment of the same name provides secrets and variables.
 # Prod is gated by the branch check and the owner-authorized merge to main. The input mode is "deploy" (default),
 # "review-only" or "evidence" (dev only): the last two stop after the change sets and execute nothing.
@@ -37,7 +40,8 @@ jobs:
     name: Deploy ${{ inputs.environment }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
-    timeout-minutes: 60
+    # 75 in dev: the Terraform path (IAC_TOOL can be an environment variable, which this key may not see).
+    timeout-minutes: ${{ inputs.environment == 'dev' && 75 || 60 }}
     # The only job with the OIDC token; the caller grants the same permission to this job only.
     permissions:
       id-token: write # Required for requesting the JWT for AWS OIDC
@@ -53,11 +57,16 @@ jobs:
     steps:
       # First step, before checkout and before any context is read: nothing is printed except this message.
       - name: Reject an unsupported IaC selector
+        env:
+          TARGET: ${{ inputs.environment }}
         run: |
-          if [ "$IAC_TOOL" != "cloudformation" ]; then
-            echo "::error::Unsupported value for the IAC_TOOL variable. Unset it to use the default."
-            exit 1
-          fi
+          case "$IAC_TOOL:$TARGET" in
+            cloudformation:* | terraform:dev) ;;
+            *)
+              echo "::error::Unsupported value for the IAC_TOOL variable. Unset it to use the default; terraform is for dev only."
+              exit 1
+              ;;
+          esac
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,11 +99,17 @@ jobs:
               exit 1
               ;;
           esac
+          if [ "$IAC_TOOL" = "terraform" ] && [ "$MODE" = "evidence" ]; then
+            echo "::error::Mode evidence belongs to the CloudFormation change sets"
+            exit 1
+          fi
           echo "Mode: $MODE"
 
       # Installs and the offline build run before the AWS credentials exist, so no package code sees them.
       - name: Setup tools
         uses: ./.github/actions/setup-iac
+        with:
+          terraform: ${{ env.IAC_TOOL == 'terraform' }}
 
       # Runtime pins only (boto3 and PyYAML with their dependencies); test and lint tools are not installed here.
       - name: Install script dependencies
@@ -119,6 +134,17 @@ jobs:
         env:
           TARGET: ${{ inputs.environment }}
         run: python aws/scripts/cfn_build.py --env "$TARGET"
+
+      # Fixed times and sorted names: the same sources give the same zip, so a new run plans no change.
+      - name: Package the NAT switch function
+        if: ${{ env.IAC_TOOL == 'terraform' }}
+        run: |
+          set -euo pipefail
+          zip_path="$RUNNER_TEMP/nat-scheduler.zip"
+          cd "$RUNNER_TEMP/oecalc-instance-dev/foundation/build/NetworkStack/SwitchFunction"
+          find . -exec touch -h -d @315532800 {} +
+          find . -type f | LC_ALL=C sort | zip -q -X "$zip_path" -@
+          echo "TG_NAT_SCHEDULER_ZIP=$zip_path" >> "$GITHUB_ENV"
 
       # Branch, configuration (names only), OIDC (one hour), account check and the read-only front checks.
       # The Cognito values, the deploy variables and the prod gate variable reach front_checks.py through env: only.
@@ -145,6 +171,7 @@ jobs:
       # stop after the change sets and execute nothing. In prod the gate PROD_NESTED_POLICY_REHEARSAL must hold
       # the value written after the dev rehearsal.
       - name: Deploy
+        if: ${{ env.IAC_TOOL == 'cloudformation' }}
         env:
           TARGET: ${{ inputs.environment }}
           MODE: ${{ inputs.mode }}
@@ -160,10 +187,141 @@ jobs:
           if [ "$MODE" = "evidence" ]; then FLAGS+=(--evidence); fi
           python aws/scripts/cfn_deploy.py deploy --env "$TARGET" "${FLAGS[@]}"
 
+      # -- Terraform path (dev only) -----------------------------------------------------------------------------
+
+      # Mode deploy builds and uploads the bundle and checks that it is there; review-only only builds it.
+      - name: Publish the application bundle
+        if: ${{ env.IAC_TOOL == 'terraform' }}
+        env:
+          MODE: ${{ inputs.mode }}
+        run: python aws/scripts/tf_steps.py --mode "$MODE"
+
+      - name: Plan every unit (review only)
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'review-only' }}
+        uses: ./.github/actions/tf-units
+        env:
+          SUPPORT_EMAIL: ${{ secrets.SUPPORT_EMAIL }}
+          ALLOWED_ORIGIN: ${{ vars.ALLOWED_ORIGIN }}
+          COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          COGNITO_APP_CLIENT_ID: ${{ vars.COGNITO_APP_CLIENT_ID }}
+        with:
+          units: network data nat-scheduler edge compute alarms
+          mode: review-only
+
+      # First creation only: the NAT schedules stay off until the servers exist (design: no gateway before compute).
+      - name: Hold the NAT schedules for a first creation
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'deploy' }}
+        run: |
+          set -euo pipefail
+          groups=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names asg-useast2-oecalc-instance-dev \
+            --query 'length(AutoScalingGroups)' --output text)
+          if [ "$groups" = "0" ]; then
+            printf '%s\n' TG_NAT_SCHEDULE_ENABLED=false TF_SCHEDULES_PENDING=true >> "$GITHUB_ENV"
+          fi
+
+      - name: Apply network, data and nat-scheduler
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'deploy' }}
+        uses: ./.github/actions/tf-units
+        env:
+          SUPPORT_EMAIL: ${{ secrets.SUPPORT_EMAIL }}
+        with:
+          units: network data nat-scheduler
+          mode: deploy
+          zip-unit: nat-scheduler
+          zip-path: ${{ env.TG_NAT_SCHEDULER_ZIP }}
+          zip-prefix: over-engineered-simple-calculator-instance-version/sam/dev/nat-scheduler
+
+      - name: Turn the NAT gateway on
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'deploy' }}
+        run: python aws/scripts/tf_nat.py on --outputs "$RUNNER_TEMP/tf/outputs"
+
+      - name: Apply edge
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'deploy' }}
+        uses: ./.github/actions/tf-units
+        with:
+          units: edge
+          mode: deploy
+
+      - name: Refuse while an instance refresh is active
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'deploy' }}
+        run: python aws/scripts/refresh_watch.py --group asg-useast2-oecalc-instance-dev --check
+
+      - name: Apply compute
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'deploy' }}
+        uses: ./.github/actions/tf-units
+        env:
+          ALLOWED_ORIGIN: ${{ vars.ALLOWED_ORIGIN }}
+          COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          COGNITO_APP_CLIENT_ID: ${{ vars.COGNITO_APP_CLIENT_ID }}
+        with:
+          units: compute
+          mode: deploy
+
+      - name: Turn the NAT schedules on
+        if: ${{ env.TF_SCHEDULES_PENDING == 'true' }}
+        uses: ./.github/actions/tf-units
+        env:
+          TG_NAT_SCHEDULE_ENABLED: "true"
+        with:
+          units: nat-scheduler
+          mode: deploy
+          zip-unit: nat-scheduler
+          zip-path: ${{ env.TG_NAT_SCHEDULER_ZIP }}
+          zip-prefix: over-engineered-simple-calculator-instance-version/sam/dev/nat-scheduler
+
+      - name: Record that the NAT schedules are on
+        if: ${{ env.TF_SCHEDULES_PENDING == 'true' }}
+        run: echo "TF_SCHEDULES_PENDING=false" >> "$GITHUB_ENV"
+
+      # The one hour session must outlive the replacement and its return (15 minutes each).
+      - name: Renew the AWS credentials
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'deploy' }}
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ secrets.ROLE_ARN }}
+          role-session-name: gha-${{ inputs.environment }}-${{ github.run_id }}
+          role-duration-seconds: 3600
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # An apply replaces no server (ADR 0010): this starts the instance refresh and follows it to its result.
+      - name: Replace the servers
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'deploy' }}
+        run: |
+          set -euo pipefail
+          value() { jq -er ".$1.value | tostring" "$RUNNER_TEMP/tf/outputs/compute.json"; }
+          group=$(value group_name)
+          template=$(value launch_template_id)
+          version=$(value launch_template_latest_version)
+          echo "::add-mask::$template"
+          python aws/scripts/refresh_watch.py --group "$group" --launch-template-id "$template" --latest-version "$version"
+
+      - name: Apply alarms
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'deploy' }}
+        uses: ./.github/actions/tf-units
+        with:
+          units: alarms
+          mode: deploy
+
+      - name: Smoke test (Terraform)
+        if: ${{ env.IAC_TOOL == 'terraform' && inputs.mode == 'deploy' }}
+        env:
+          API_HOST_NAME: ${{ vars.API_HOST_NAME }}
+        run: python aws/scripts/smoke_test.py --env dev --tf-outputs "$RUNNER_TEMP/tf/outputs"
+
+      # A first creation that stops here must not leave the gateway on with no schedule to turn it off.
+      - name: Turn the NAT off after a failed first creation
+        if: ${{ (failure() || cancelled()) && env.TF_SCHEDULES_PENDING == 'true' }}
+        run: |
+          echo "::error::The first creation failed with the NAT schedules off: turning the NAT gateway off. If this step fails too, the gateway is still on: run Destroy DEV."
+          mkdir -p "$RUNNER_TEMP/tf/outputs"
+          python aws/scripts/tf_nat.py off --outputs "$RUNNER_TEMP/tf/outputs"
+
+      # -- CloudFormation path -----------------------------------------------------------------------------------
+
       # GET /health must answer 200 and the two add routes without a token 401. The script reads and masks the
       # stack outputs itself; nothing is handed over through GITHUB_OUTPUT.
       - name: Smoke test
-        if: ${{ inputs.mode == 'deploy' }}
+        if: ${{ env.IAC_TOOL == 'cloudformation' && inputs.mode == 'deploy' }}
         env:
           TARGET: ${{ inputs.environment }}
           AWS_REGION: ${{ vars.AWS_REGION }}
@@ -173,7 +331,7 @@ jobs:
       # Dev rehearsal of the prod nested stack policies (sets them, reads them back, restores allow-all).
       # A pass is the evidence the owner records in PROD_NESTED_POLICY_REHEARSAL; this workflow never writes that variable.
       - name: Rehearse nested stack policies (cfn_deploy.py check-nested-policy --env dev)
-        if: ${{ inputs.environment == 'dev' && inputs.mode == 'deploy' }}
+        if: ${{ env.IAC_TOOL == 'cloudformation' && inputs.environment == 'dev' && inputs.mode == 'deploy' }}
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: python aws/scripts/cfn_deploy.py check-nested-policy --env dev
