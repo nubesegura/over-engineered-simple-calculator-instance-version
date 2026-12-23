@@ -130,9 +130,9 @@ In both environments the deploy removes every ingress and egress rule of the VPC
 
 Each alarm notifies the alerts topic on `ALARM` and `OK`: 16 per environment.
 
-## Delta 2026-12-23: Terraform + Terragrunt units for dev (planned)
+## Delta 2026-12-23: Terraform + Terragrunt units for dev
 
-Nothing in this section is built yet. It adds a second deploy path for `dev`, selected with `IAC_TOOL=terraform`; the tables
+`dev` can also deploy with Terraform, a second deploy path selected with `IAC_TOOL=terraform`; the tables
 above stay the source of every value and `prod` stays on CloudFormation. The rollout is decided in
 [ADR 0010](adr/0010-instance-refresh-rollout-for-terraform.md) (accepted). Both paths use the same names, so they never exist
 together in `dev`.
@@ -149,26 +149,26 @@ Apply order: network, data, nat-scheduler, NAT on, edge, compute, server replace
 
 Names below omit the prefix `<acronym>-useast2-oecalc-instance-` and the suffix `-dev` when they follow the pattern.
 
-| Unit | Resources and names | Block (first tag that fits) |
+| Unit | Resources and names | Block (pinned tag) |
 |---|---|---|
 | network | VPC `10.51.0.0/24`, 2 public and 2 private `/26` subnets, internet gateway, 2 route tables, public route, NAT Elastic IP `eip-...-nat`, S3 gateway endpoint, default security group without rules | `vpc` (v0.4.0) |
 | network | Security groups `sgp-...-alb` and `sgp-...-app`, one resource per rule | `security-group` x2 (v0.4.0) |
 | network | S3 endpoint policy (`aws_vpc_endpoint_policy`); DynamoDB gateway endpoint `vpce-...-dynamodb` with its policy | single resources |
-| data | Key and alias `alias/kms-useast2-oecalc-instance-dev` | `kms-key` (v0.4.0) |
-| data | Table `tb-...-history`, index `by-occurred-at`, no throttle alarms of its own | `dynamodb-table` (release 1) |
-| data | Bus `evb-useast2-oecalc-instance-dev`, bus policy, archive `evba-...` 14 days | `event-bus` (release 1) |
-| data | Rules `evr-...-calc-performed`, `evr-...-internal-errors` | `eventbridge-rule` x2 (v0.4.0) |
-| data | Queues `sqs-...-history`, `sqs-...-history-dlq`, `sqs-...-events-dlq` | `sqs-queue` x3 (v0.4.0); redrive allow policies are single resources |
-| data | Topic `sns-...-alerts`, policy, e-mail subscription | `sns-topic` (v0.4.0) |
+| data | Key and alias `alias/kms-useast2-oecalc-instance-dev` | `kms-key` (v0.5.0) |
+| data | Table `tb-...-history`, index `by-occurred-at`, no throttle alarms of its own | `dynamodb-table` (v0.5.0) |
+| data | Bus `evb-useast2-oecalc-instance-dev`, bus policy, archive `evba-...` 14 days | `event-bus` (v0.5.0) |
+| data | Rules `evr-...-calc-performed`, `evr-...-internal-errors` | `eventbridge-rule` x2 (v0.5.0) |
+| data | Queues `sqs-...-history`, `sqs-...-history-dlq`, `sqs-...-events-dlq` | `sqs-queue` x3 (v0.5.0); redrive allow policies are single resources |
+| data | Topic `sns-...-alerts`, policy, e-mail subscription | `sns-topic` (v0.5.0) |
 | nat-scheduler | Function `fnc-...-natswitch`, role `iamr-...-natswitch`, log group; dead-letter queue `sqs-...-natswitch-dlq` | `lambda-function`, `sqs-queue` (v0.4.0); async retry limits are a single resource |
 | nat-scheduler | Schedules `evs-...-nat-on` 08:00 and `evs-...-nat-off` 22:00, role `iamr-...-nat-schedules` | `nat-scheduler` (v0.4.0) |
 | nat-scheduler | Schedule `evs-...-nat-check` 08:15, enabled and disabled together with the other two | single resource |
 | edge | `alb-useast2-oecalc-instance-dev`, listener 443, target group `tg-useast2-oecalc-instance-dev` (HTTPS 8443) | `alb` (v0.4.0) |
 | edge | SSM `/oecalc/dev/api-backends/instance/{dns-name,hosted-zone-id}` | single resources |
 | compute | Role `iamr-...-ec2`, profile `iamip-...-ec2`; log groups `lg-...-{api,worker,system,session}`; 3 metric filters; session document `ssmd-...-session` | single resources |
-| compute | Launch template `lt-useast2-oecalc-instance-dev`, group `asg-useast2-oecalc-instance-dev`, hooks `asgh-...-launch` and `asgh-...-drain`, 2 scaling policies | `ec2-autoscaling` (release 2) |
+| compute | Launch template `lt-useast2-oecalc-instance-dev`, group `asg-useast2-oecalc-instance-dev`, hooks `asgh-...-launch` and `asgh-...-drain`, 2 scaling policies | `ec2-autoscaling` (v0.6.0) |
 | compute | Rules `evr-...-launch-failed`, `evr-...-deploy-failed` | `eventbridge-rule` x2 (v0.4.0) |
-| alarms | The 16 dev alarms `alrm-...-<x>` | `cloudwatch-alarm` (release 1) |
+| alarms | The 16 dev alarms `alrm-...-<x>` | `cloudwatch-alarm` (v0.5.0) |
 | alarms | Mute rule `almr-...-night` | single resource (provider 6.41.0 or later) |
 
 The NAT gateway and the private default route are created and removed by the switch function, outside the state, as today.
