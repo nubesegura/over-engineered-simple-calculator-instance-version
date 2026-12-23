@@ -5,6 +5,11 @@ locals {
   env        = "dev"
   aws_region = "us-east-2"
 
+  # --- Account baseline (read, never created here) ---
+  permissions_boundary_name = "iamp-useast2-baseline-boundary-org"
+
+  log_retention_days = 14
+
   # --- Network ---
   # /24 registered in the IP plan, split in four /26 subnets.
   vpc_cidr = "10.51.0.0/24"
@@ -22,4 +27,17 @@ locals {
   # --- Alerts ---
   # Environment only: GitHub secret SUPPORT_EMAIL in the workflows, untracked .env (sourced) in local runs.
   alert_email = get_env("SUPPORT_EMAIL", "")
+
+  # --- NAT switch ---
+  # Off until the first servers run; one value for the three schedules.
+  nat_schedule_enabled = false
+  nat_on_schedule      = "cron(0 8 * * ? *)"  # 08:00 on
+  nat_check_schedule   = "cron(15 8 * * ? *)" # 08:15 check
+  nat_off_schedule     = "cron(0 22 * * ? *)" # 22:00 off
+  nat_time_zone        = "America/Panama"
+
+  # --- Load balancer ---
+  # Prod-only protection, off in dev; dev has no web ACL.
+  alb_deletion_protection            = false
+  alb_allow_internet_without_web_acl = true
 }
