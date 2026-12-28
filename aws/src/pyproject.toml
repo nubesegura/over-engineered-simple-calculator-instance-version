@@ -8,15 +8,15 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = [
-    "boto3==1.44.2",
-    "botocore==1.44.2",
-    "moto[autoscaling,dynamodb,ec2,events,sqs]==5.2.5",
-    "httpx==0.28.1",
+    "boto3==1.44.20",
+    "botocore==1.44.20",
+    "moto[autoscaling,dynamodb,ec2,events,sqs]==5.2.7",
+    "httpx==0.29.0",
     "pyjwt==2.15.1",
-    "cryptography==50.0.2",
-    "ruff==0.17.5",
+    "cryptography==51.0.1",
+    "ruff==0.17.6",
     "mypy==2.4.1",
-    "import-linter==2.15",
+    "import-linter==2.17",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
     "pytest-timeout==2.4.0",
