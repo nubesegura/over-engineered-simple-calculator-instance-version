@@ -12,7 +12,7 @@ data "aws_ssm_parameter" "access_logs_bucket" {
 }
 
 module "alb" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/alb?ref=v0.4.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/alb?ref=v1.0.0"
 
   context     = var.context
   region_code = var.region_code

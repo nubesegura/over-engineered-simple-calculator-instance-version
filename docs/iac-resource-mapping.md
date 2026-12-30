@@ -31,21 +31,21 @@ Blocks come from `nubesegura-terraform-modules`. The commit of each tag is recor
 
 | Block | Pinned tag | Module names here | CloudFormation resources it replaces |
 |---|---|---|---|
-| `vpc` | v0.4.0 | `module.vpc` | VPC, subnets, internet gateway, route tables, public route, S3 endpoint, NAT Elastic IP |
-| `security-group` | v0.4.0 | `module.sg_alb`, `module.sg_app` | `AWS::EC2::SecurityGroup` and its rules |
-| `lambda-function` | v0.4.0 | `module.function` | `AWS::Serverless::Function`, its role and log group |
-| `nat-scheduler` | v0.4.0 | `module.schedules` | Scheduler role, on and off `AWS::Scheduler::Schedule` |
-| `alb` | v0.4.0 | `module.alb` | Load balancer, target group, HTTPS listener, web ACL association |
-| `sqs-queue` | v0.4.0 | `module.dead_letter_queue` | Switch dead-letter queue and its policy |
-| `sqs-queue` | v0.5.0 | `module.history_queue`, `module.history_dlq`, `module.events_dlq` | `AWS::SQS::Queue`, `AWS::SQS::QueuePolicy` |
-| `kms-key` | v0.5.0 | `module.key` | `AWS::KMS::Key`, `AWS::KMS::Alias` |
-| `dynamodb-table` | v0.5.0 | `module.history_table` | `AWS::DynamoDB::Table` |
-| `event-bus` | v0.5.0 | `module.bus` | Event bus, bus policy, archive |
-| `eventbridge-rule` | v0.5.0 | `module.rule_calc_performed`, `module.rule_internal_errors` | `AWS::Events::Rule` on the application bus |
-| `eventbridge-rule` | v0.4.0 | `module.rule_launch_failed`, `module.rule_deploy_failed` | `AWS::Events::Rule` on the default bus |
-| `sns-topic` | v0.5.0 | `module.alerts` | Topic, topic policy, e-mail subscription |
-| `ec2-autoscaling` | v0.6.0 | `module.group` | Launch template, Auto Scaling group, drain hook, scaling policies |
-| `cloudwatch-alarm` | v0.5.0 | `module.alarms` | `AWS::CloudWatch::Alarm` |
+| `vpc` | v1.0.0 | `module.vpc` | VPC, subnets, internet gateway, route tables, public route, S3 endpoint, NAT Elastic IP |
+| `security-group` | v1.0.0 | `module.sg_alb`, `module.sg_app` | `AWS::EC2::SecurityGroup` and its rules |
+| `lambda-function` | v1.0.0 | `module.function` | `AWS::Serverless::Function`, its role and log group |
+| `nat-scheduler` | v1.0.0 | `module.schedules` | Scheduler role, on and off `AWS::Scheduler::Schedule` |
+| `alb` | v1.0.0 | `module.alb` | Load balancer, target group, HTTPS listener, web ACL association |
+| `sqs-queue` | v1.0.0 | `module.dead_letter_queue` | Switch dead-letter queue and its policy |
+| `sqs-queue` | v1.0.0 | `module.history_queue`, `module.history_dlq`, `module.events_dlq` | `AWS::SQS::Queue`, `AWS::SQS::QueuePolicy` |
+| `kms-key` | v1.0.0 | `module.key` | `AWS::KMS::Key`, `AWS::KMS::Alias` |
+| `dynamodb-table` | v1.0.0 | `module.history_table` | `AWS::DynamoDB::Table` |
+| `event-bus` | v1.0.0 | `module.bus` | Event bus, bus policy, archive |
+| `eventbridge-rule` | v1.0.0 | `module.rule_calc_performed`, `module.rule_internal_errors` | `AWS::Events::Rule` on the application bus |
+| `eventbridge-rule` | v1.0.0 | `module.rule_launch_failed`, `module.rule_deploy_failed` | `AWS::Events::Rule` on the default bus |
+| `sns-topic` | v1.0.0 | `module.alerts` | Topic, topic policy, e-mail subscription |
+| `ec2-autoscaling` | v1.0.0 | `module.group` | Launch template, Auto Scaling group, drain hook, scaling policies |
+| `cloudwatch-alarm` | v1.0.0 | `module.alarms` | `AWS::CloudWatch::Alarm` |
 
 ## Resource types
 
