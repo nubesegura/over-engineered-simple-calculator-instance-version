@@ -1059,7 +1059,7 @@ const DATA = {
      ],
      "do": "Checks out this repository into app/ without keeping the token.",
      "lines": [
-      34
+      33
      ]
     },
     {
@@ -1069,7 +1069,7 @@ const DATA = {
      ],
      "do": "Checks out nubesegura-checkov-custom-rules at the commit in RULES_COMMIT (v1.2.1) with the read token CHECKOV_RULES_READ_TOKEN, so rules, exceptions and the Checkov pin come from one release. Fails when the token is missing or cannot read the repository.",
      "lines": [
-      40
+      39
      ]
     },
     {
@@ -1079,7 +1079,7 @@ const DATA = {
      ],
      "do": "Installs Python 3.12 with the pip cache of the rules requirements.",
      "lines": [
-      49
+      48
      ]
     },
     {
@@ -1089,7 +1089,7 @@ const DATA = {
      ],
      "do": "pip install of the rules requirements.txt, which pins Checkov 3.4.12.",
      "lines": [
-      56
+      55
      ]
     },
     {
@@ -1099,7 +1099,7 @@ const DATA = {
      ],
      "do": "The scan tool of the rules repository maps the branch: pull request = target branch, push = pushed branch; develop = dev, main = prod (BRANCH_ENVIRONMENTS); an unmapped branch would fall back to dev with a notice.",
      "lines": [
-      59
+      58
      ]
     },
     {
@@ -1109,7 +1109,7 @@ const DATA = {
      ],
      "do": "Checkov on aws/ with only the custom controls of the environment (dev: SC-AWS-S3-001 and 003; prod: SC-AWS-S3-001 to 004); built-in checks do not run. A file Checkov cannot parse stops the scan with an error.",
      "lines": [
-      82
+      81
      ]
     },
     {
@@ -1119,7 +1119,7 @@ const DATA = {
      ],
      "do": "Same step: writes the job summary (PASSED, FAILED, EXCEPTED, REJECTED-SKIP) and fails on any FAILED or REJECTED-SKIP without a valid exception in exceptions.yaml of the pinned rules commit.",
      "lines": [
-      82
+      81
      ]
     }
    ]

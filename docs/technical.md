@@ -57,7 +57,7 @@ Non-secret values per environment are in `aws/cloudformation/parameters/<env>-us
 | Workflow | Trigger | Purpose |
 |---|---|---|
 | `ci.yml`, `aws-ci.yml` | `ci.yml`: pull requests and called by the deploy workflows; `aws-ci.yml`: only called by `ci.yml` | Jobs of `ci_local.sh` |
-| `custom-rules-scan.yml` | pushes and pull requests to `develop` and `main` | Organization custom Checkov rules at a pinned commit |
+| `custom-rules-scan.yml` | pushes and pull requests to `develop` and `main` | Organization custom Checkov rules, always the newest version (`main`) |
 | `security-scan.yml` | pushes, pull requests, weekly, manual | pip-audit, Snyk when enabled, gitleaks, Dependabot coverage, drift of generated files |
 | `deploy-dev.yml` | manual (`deploy`, `review-only`, `evidence`), or push to `develop` when `DEPLOY_ON_PUSH` is `true` | `ci`, then `deploy.yml` |
 | `deploy-prod.yml` | manual, or push to `main` when `DEPLOY_ON_PUSH` is `true` | `ci`, then `deploy.yml` (mode `deploy` only) |
