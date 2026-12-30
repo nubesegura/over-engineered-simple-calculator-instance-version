@@ -18,7 +18,7 @@ locals {
 }
 
 module "key" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/kms-key?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/kms-key?ref=v1.0.0"
 
   context                             = var.context
   region_code                         = var.region_code
@@ -35,7 +35,7 @@ module "key" {
 }
 
 module "history_table" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/dynamodb-table?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/dynamodb-table?ref=v1.0.0"
 
   context     = var.context
   region_code = var.region_code
@@ -56,7 +56,7 @@ module "history_table" {
 }
 
 module "bus" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/event-bus?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/event-bus?ref=v1.0.0"
 
   context                = var.context
   region_code            = var.region_code
@@ -67,7 +67,7 @@ module "bus" {
 }
 
 module "rule_calc_performed" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/eventbridge-rule?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/eventbridge-rule?ref=v1.0.0"
 
   context         = var.context
   region_code     = var.region_code
@@ -89,7 +89,7 @@ module "rule_calc_performed" {
 }
 
 module "rule_internal_errors" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/eventbridge-rule?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/eventbridge-rule?ref=v1.0.0"
 
   context         = var.context
   region_code     = var.region_code
@@ -111,7 +111,7 @@ module "rule_internal_errors" {
 }
 
 module "history_queue" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/sqs-queue?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/sqs-queue?ref=v1.0.0"
 
   context            = var.context
   region_code        = var.region_code
@@ -125,7 +125,7 @@ module "history_queue" {
 }
 
 module "history_dlq" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/sqs-queue?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/sqs-queue?ref=v1.0.0"
 
   context           = var.context
   region_code       = var.region_code
@@ -136,7 +136,7 @@ module "history_dlq" {
 }
 
 module "events_dlq" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/sqs-queue?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/sqs-queue?ref=v1.0.0"
 
   context           = var.context
   region_code       = var.region_code
@@ -172,7 +172,7 @@ resource "aws_sqs_queue_redrive_allow_policy" "events_dlq" {
 }
 
 module "alerts" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/sns-topic?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/sns-topic?ref=v1.0.0"
 
   context              = var.context
   region_code          = var.region_code

@@ -219,7 +219,7 @@ resource "aws_iam_instance_profile" "instance" {
 }
 
 module "group" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/ec2-autoscaling?ref=v0.6.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/ec2-autoscaling?ref=v1.0.0"
 
   context     = var.context
   region_code = var.region_code
@@ -258,7 +258,7 @@ module "group" {
 }
 
 module "rule_launch_failed" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/eventbridge-rule?ref=v0.4.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/eventbridge-rule?ref=v1.0.0"
 
   context         = var.context
   region_code     = var.region_code
@@ -275,7 +275,7 @@ module "rule_launch_failed" {
 }
 
 module "rule_deploy_failed" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/eventbridge-rule?ref=v0.4.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/eventbridge-rule?ref=v1.0.0"
 
   context         = var.context
   region_code     = var.region_code
